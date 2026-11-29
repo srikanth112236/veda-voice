@@ -734,9 +734,23 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @ctx.room.on("data_received")
     def on_data_received(data_packet: rtc.DataPacket) -> None:
-        """Handle real-time data channel messages including supervisor whisper coaching."""
+        """Handle real-time data channel messages (portal test chat & supervisor whisper)."""
         sender = getattr(data_packet, "participant", None)
         sender_identity = getattr(sender, "identity", "") if sender else ""
+
+        if sender_identity.startswith("portal-caller-"):
+            try:
+                raw_data = data_packet.data.decode("utf-8")
+                payload = json.loads(raw_data)
+                if payload.get("type") == "portal_chat":
+                    user_text = str(payload.get("text") or "").strip()
+                    if user_text:
+                        safety_monitor.on_user_activity()
+                        session.generate_reply(user_input=user_text, input_modality="text")
+            except Exception as chat_err:
+                logger.debug("Portal test chat data_received error: %s", chat_err)
+            return
+
         if not sender_identity.startswith("supervisor-"):
             return
 

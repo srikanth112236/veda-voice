@@ -71,6 +71,7 @@ export function TestCallProvider({ children }: { children: React.ReactNode }) {
   const [transcripts, setTranscripts] = useState<TranscriptTurn[]>([]);
   const [streamingTurn, setStreamingTurn] = useState<StreamingTurn | null>(null);
   const [activeSpeaker, setActiveSpeaker] = useState<"agent" | "user" | "idle">("idle");
+  const [messageInput, setMessageInput] = useState("");
 
   const roomRef = useRef<Room | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -267,6 +268,28 @@ export function TestCallProvider({ children }: { children: React.ReactNode }) {
     setIsMuted(nextState);
   };
 
+  const sendTestMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = messageInput.trim();
+    if (!text || !roomRef.current || !isCallActive) return;
+    setMessageInput("");
+    setTranscripts((prev) => [
+      ...prev,
+      {
+        id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: "user",
+        text,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      },
+    ]);
+    try {
+      const encoded = new TextEncoder().encode(JSON.stringify({ type: "portal_chat", text }));
+      await roomRef.current.localParticipant.publishData(encoded, { reliable: true });
+    } catch (err) {
+      console.error("Failed to send test chat message:", err);
+    }
+  };
+
   return (
     <TestCallContext.Provider
       value={{
@@ -395,7 +418,29 @@ export function TestCallProvider({ children }: { children: React.ReactNode }) {
                     {/* Finalized Conversation Turns */}
                     {transcripts.map((turn) => {
                       const isCaller = turn.role === "user";
-                      return (
+                      const sendTestMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = messageInput.trim();
+    if (!text || !roomRef.current || !isCallActive) return;
+    setMessageInput("");
+    setTranscripts((prev) => [
+      ...prev,
+      {
+        id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: "user",
+        text,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      },
+    ]);
+    try {
+      const encoded = new TextEncoder().encode(JSON.stringify({ type: "portal_chat", text }));
+      await roomRef.current.localParticipant.publishData(encoded, { reliable: true });
+    } catch (err) {
+      console.error("Failed to send test chat message:", err);
+    }
+  };
+
+  return (
                         <div
                           key={turn.id}
                           className={`flex items-start gap-3 ${isCaller ? "justify-end" : "justify-start"} animate-in fade-in duration-150`}
@@ -484,6 +529,32 @@ export function TestCallProvider({ children }: { children: React.ReactNode }) {
                 )}
                 <div ref={transcriptEndRef} />
               </div>
+
+              {/* Temporary Text Message Input for Live Call Testing */}
+              <form
+                onSubmit={sendTestMessage}
+                className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={messageInput}
+                  onChange={(e) => setMessageInput(e.target.value)}
+                  disabled={!isCallActive}
+                  placeholder={
+                    isCallActive
+                      ? "Type a question or booking request to test live..."
+                      : "Connecting to live session..."
+                  }
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={!isCallActive || !messageInput.trim()}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 transition-all"
+                >
+                  Send
+                </button>
+              </form>
 
               {/* Bottom Controls Bar */}
               <div className="p-4 px-6 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
