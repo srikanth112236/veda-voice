@@ -177,7 +177,10 @@ def _set_pg_tenant_rls(db: Session, tenant_id: str) -> None:
     """Activate PostgreSQL row-level security context for the current transaction."""
     bind = db.get_bind()
     if bind is not None and bind.dialect.name == "postgresql":
-        db.execute(text("SET LOCAL app.current_tenant_id = :tid"), {"tid": tenant_id})
+        db.execute(
+            text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+            {"tid": tenant_id},
+        )
 
 
 def get_current_tenant(
