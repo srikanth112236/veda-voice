@@ -172,9 +172,12 @@ export default function LoginPage() {
       {/* ================= TOP NAVIGATION ================= */}
       <header className="w-full border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 sm:px-12 py-4 flex items-center justify-between sticky top-0 z-30">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[var(--ink-primary)] flex items-center justify-center font-bold text-[var(--surface-panel)]">
-            <span className="font-mono text-sm tracking-tight">V</span>
-          </div>
+          <img
+            src="/images/vedasynk-logo.png"
+            alt="VedaSynk Technologies"
+            className="h-7 w-auto object-contain"
+          />
+          <span className="h-5 w-px bg-[var(--border-hairline)] hidden sm:inline-block" aria-hidden="true" />
           <div>
             <div className="flex items-center gap-2">
               <span className="font-semibold text-sm tracking-tight text-[var(--ink-primary)]">

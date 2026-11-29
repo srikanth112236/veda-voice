@@ -19,6 +19,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -471,3 +472,19 @@ def test_audit_export_endpoint_with_5_year_retention() -> None:
     assert len(export["consents"]) >= 1
     assert export["consents"][0]["ai_voice_disclosed"] is True
     assert "retention_until" in export["consents"][0]
+
+
+def test_dnc_scrub_fails_closed_in_production_without_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In production without an external DNC provider, DNC scrub must fail closed (block)."""
+    from api.app.services.dnc_scrub import clear_dnc_cache, scrub_phone_against_dnc
+
+    clear_dnc_cache()
+    monkeypatch.setattr("api.app.services.dnc_scrub.settings.ENVIRONMENT", "production")
+
+    with SessionLocal() as db:
+        res = scrub_phone_against_dnc(f"+1512{uuid.uuid4().int % 9000000 + 1000000}", db=db)
+        assert res.is_dnc is True
+        assert res.registry_source == "unconfigured_provider_fail_closed"
+    clear_dnc_cache()

@@ -306,8 +306,10 @@ class InternalApiClient:
         caller_number: str,
         call_id: str,
         direction: str = "inbound",
+        allow_overflow: bool | None = None,
     ) -> dict[str, Any]:
         """Perform call-start capacity, quota, and authentication handshake over HTTP."""
+        use_overflow = (direction == "inbound") if allow_overflow is None else allow_overflow
         # In test mode without custom URL, resolve via test session DB directly
         is_test = bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"))
         if is_test and not getattr(self, "_is_custom_base_url", False):
@@ -321,6 +323,7 @@ class InternalApiClient:
                         caller_number=caller_number,
                         call_id=call_id,
                         direction=direction,
+                        allow_overflow=use_overflow,
                     )
                     resp_obj = start_call(req_obj, db=db)
                     return cast(dict[str, Any], resp_obj.model_dump())
@@ -333,6 +336,7 @@ class InternalApiClient:
             "caller_number": caller_number,
             "call_id": call_id,
             "direction": direction,
+            "allow_overflow": use_overflow,
         }
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -352,6 +356,42 @@ class InternalApiClient:
                     return cast(dict[str, Any], data)
         except Exception as e:
             logger.warning("HTTP start_call handshake failed (%s); returning offline failsafe", e)
+        return {"allow": True, "reason": "offline_failsafe"}
+
+    def promote_overflow_call(self, call_id: str, call_token: str) -> dict[str, Any]:
+        """Poll control plane to promote an overflow_intake call once a slot frees up."""
+        is_test = bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"))
+        if is_test and not getattr(self, "_is_custom_base_url", False):
+            try:
+                from api.app.db.session import SessionLocal
+                from api.app.routers.internal import promote_overflow_call as promote_ep
+
+                with SessionLocal() as db:
+                    return dict(
+                        promote_ep(
+                            call_id=call_id,
+                            authorization=f"Bearer {call_token}",
+                            db=db,
+                        )
+                    )
+            except Exception as inner_e:
+                logger.debug("In-process promote_overflow_call error: %s", inner_e)
+                return {"promoted": False}
+
+        endpoint = f"{self.base_url}/api/v1/internal/calls/{call_id}/promote"
+        req = urllib.request.Request(
+            endpoint,
+            data=b"{}",
+            headers=self._get_headers(call_token),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                if resp.status == 200:
+                    return cast(dict[str, Any], json.loads(resp.read().decode("utf-8")))
+        except Exception as e:
+            logger.debug("promote_overflow_call failed: %s", e)
+        return {"promoted": False}
 
         # Failsafe default response if API is unreachable
         return {

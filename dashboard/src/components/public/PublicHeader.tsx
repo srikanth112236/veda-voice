@@ -20,10 +20,13 @@ export function PublicHeader() {
   return (
     <header className="border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] sticky top-0 z-30">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4">
-        <Link href="/" className="flex items-center gap-2 shrink-0">
-          <span className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--ink-primary)] font-mono text-sm font-bold text-[var(--surface-panel)]">
-            V
-          </span>
+        <Link href="/" className="flex items-center gap-2.5 shrink-0">
+          <img
+            src="/images/vedasynk-logo.png"
+            alt="VedaSynk Technologies"
+            className="h-7 w-auto object-contain"
+          />
+          <span className="h-4 w-px bg-[var(--border-hairline)] hidden sm:inline-block" aria-hidden="true" />
           <span className="text-sm font-semibold tracking-tight whitespace-nowrap text-[var(--ink-primary)]">
             VedaVoice
           </span>

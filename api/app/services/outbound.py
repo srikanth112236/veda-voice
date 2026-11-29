@@ -21,6 +21,25 @@ from api.app.services.notifier import TwilioSmsDispatcher
 logger = logging.getLogger("vedavoice.outbound")
 
 
+def build_livekit_api_client() -> object | None:
+    """Create a LiveKitAPI client when LIVEKIT_URL, API_KEY, and API_SECRET are configured."""
+    import os
+
+    url = os.getenv("LIVEKIT_URL", "").strip()
+    key = os.getenv("LIVEKIT_API_KEY", "").strip()
+    secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
+    if not (url and key and secret):
+        return None
+    try:
+        from livekit import api as lk_api_mod
+
+        client: object = lk_api_mod.LiveKitAPI(url=url, api_key=key, api_secret=secret)
+        return client
+    except Exception as exc:
+        logger.debug("LiveKitAPI client unavailable: %s", exc)
+        return None
+
+
 def record_caller_opt_out(
     db: Session,
     tenant_id: str,
@@ -230,6 +249,59 @@ def trigger_speed_to_lead_outbound(
     db.commit()
     db.refresh(dispatch)
 
+    # Dispatch immediately via LiveKit SIP when LiveKit credentials are configured
+    lk_client = build_livekit_api_client()
+    if lk_client is not None:
+        try:
+            import asyncio
+
+            from agent.outbound.dialer import trigger_instant_outbound_call
+            from api.app.core.config import settings
+
+            meta = {
+                "tenant_id": tenant_id,
+                "call_id": call_id,
+                "direction": "outbound",
+                "purpose": "call_triage",
+                "lead_id": lead_id,
+                "caller_name": caller_name,
+                "service_requested": service_requested,
+            }
+
+            async def _dispatch_and_close() -> None:
+                try:
+                    await trigger_instant_outbound_call(
+                        lk_api=lk_client,
+                        tenant_id=tenant_id,
+                        lead_phone=norm_to,
+                        caller_id=from_phone,
+                        trunk_id=settings.LIVEKIT_SIP_OUTBOUND_TRUNK_ID,
+                        lead_metadata=meta,
+                    )
+                finally:
+                    if hasattr(lk_client, "aclose"):
+                        try:
+                            await lk_client.aclose()
+                        except Exception:
+                            pass
+
+            dispatch.status = "dispatched"
+            dispatch.dispatched_at = now
+            db.commit()
+            db.refresh(dispatch)
+
+            coro = _dispatch_and_close()
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop and loop.is_running():
+                loop.create_task(coro)
+            else:
+                asyncio.run(coro)
+        except Exception as lk_err:
+            logger.warning("LiveKit speed-to-lead dispatch notice: %s", lk_err)
+
     logger.info(
         "Outbound speed-to-lead call %s dispatched to %s for tenant %s",
         call_id,
@@ -237,3 +309,226 @@ def trigger_speed_to_lead_outbound(
         tenant_id,
     )
     return dispatch, compliance
+
+
+def schedule_missed_call_callback(
+    db: Session,
+    tenant_id: str,
+    caller_phone: str,
+    source_call_id: str | None = None,
+    caller_name: str | None = None,
+    current_time: datetime | None = None,
+    dedup_minutes: int = 15,
+) -> tuple[OutboundDispatch, ComplianceGateResult]:
+    """Queue a compliance-gated callback_scheduled outbound call for a missed/abandoned inbound call."""
+    from datetime import timedelta
+
+    now = current_time or datetime.now(UTC)
+    norm_to = normalize_e164_phone(caller_phone)
+
+    # 15-minute dedup cooldown to prevent duplicate callbacks for repeated busy/abandoned attempts
+    if dedup_minutes > 0:
+        cutoff = now - timedelta(minutes=dedup_minutes)
+        existing_cb = db.scalar(
+            select(OutboundDispatch)
+            .where(
+                OutboundDispatch.tenant_id == tenant_id,
+                OutboundDispatch.to_phone == norm_to,
+                OutboundDispatch.purpose == "callback_scheduled",
+                OutboundDispatch.status.in_(["queued", "queued_after_hours", "dispatched"]),
+                OutboundDispatch.created_at >= cutoff,
+            )
+            .order_by(OutboundDispatch.created_at.desc())
+        )
+        if existing_cb is not None:
+            return existing_cb, ComplianceGateResult(
+                passed=True,
+                reason="dedup_cooldown_active",
+                details={"dispatch_id": existing_cb.id, "dedup_minutes": dedup_minutes},
+            )
+
+    caller_id_row = db.scalar(
+        select(PhoneNumber).where(
+            PhoneNumber.tenant_id == tenant_id,
+            PhoneNumber.status == "active",
+        )
+    )
+    from_phone = caller_id_row.e164 if caller_id_row else ""
+
+    compliance = evaluate_compliance_gate_v2(
+        db=db,
+        tenant_id=tenant_id,
+        to_phone=norm_to,
+        from_phone=from_phone,
+        category="C",
+        purpose="callback_scheduled",
+        has_consent=True,
+        current_time=now,
+    )
+
+    call_id = f"out-{tenant_id[:8]}-{uuid.uuid4().hex[:8]}"
+    if not compliance.passed:
+        is_after_hours = compliance.reason == "outside_calling_window"
+        sched_dt: datetime | None = None
+        if is_after_hours and "scheduled_for" in compliance.details:
+            try:
+                sched_dt = datetime.fromisoformat(compliance.details["scheduled_for"])
+            except Exception:
+                pass
+        dispatch = OutboundDispatch(
+            tenant_id=tenant_id,
+            call_id=call_id,
+            to_phone=norm_to,
+            from_phone=from_phone,
+            purpose="callback_scheduled",
+            status="queued_after_hours" if is_after_hours else "skipped_compliance",
+            compliance_passed=False,
+            compliance_verdict=compliance.to_dict(),
+            skip_reason=compliance.reason,
+            created_at=now,
+            scheduled_for=sched_dt,
+        )
+        db.add(dispatch)
+        db.commit()
+        db.refresh(dispatch)
+        return dispatch, compliance
+
+    dispatch = OutboundDispatch(
+        tenant_id=tenant_id,
+        call_id=call_id,
+        to_phone=norm_to,
+        from_phone=from_phone,
+        purpose="callback_scheduled",
+        status="queued",
+        compliance_passed=True,
+        compliance_verdict=compliance.to_dict(),
+        created_at=now,
+    )
+    db.add(dispatch)
+    db.add(
+        Call(
+            tenant_id=tenant_id,
+            call_id=call_id,
+            caller_number=norm_to,
+            dialed_number=from_phone,
+            direction="outbound",
+            started_at=now,
+            outcome="queued",
+            tags=["missed_call_callback", "callback_scheduled"],
+            message={
+                "source_call_id": source_call_id,
+                "caller_name": caller_name,
+                "purpose": "callback_scheduled",
+            },
+        )
+    )
+    db.commit()
+    db.refresh(dispatch)
+    return dispatch, compliance
+
+
+def dispatch_24h_voice_reminders(
+    db: Session,
+    current_time: datetime | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, object]:
+    """Scan upcoming confirmed bookings within 24h and queue compliance-gated voice reminder calls."""
+    from datetime import timedelta
+
+    from api.app.models.booking import Booking
+
+    now = current_time or datetime.now(UTC)
+    horizon = now + timedelta(hours=24)
+
+    stmt = select(Booking).where(
+        Booking.status == "confirmed",
+        Booking.reminder_sent_at.is_(None),
+        Booking.start_at >= now,
+        Booking.start_at <= horizon,
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(Booking.tenant_id == tenant_id)
+    bookings = db.scalars(stmt).all()
+
+    queued: list[str] = []
+    skipped: list[dict[str, str]] = []
+
+    for b in bookings:
+        if not b.customer_phone:
+            skipped.append({"booking_id": b.id, "reason": "missing_phone"})
+            continue
+
+        norm_to = normalize_e164_phone(b.customer_phone)
+        caller_id_row = db.scalar(
+            select(PhoneNumber).where(
+                PhoneNumber.tenant_id == b.tenant_id,
+                PhoneNumber.status == "active",
+            )
+        )
+        from_phone = caller_id_row.e164 if caller_id_row else ""
+
+        compliance = evaluate_compliance_gate_v2(
+            db=db,
+            tenant_id=b.tenant_id,
+            to_phone=norm_to,
+            from_phone=from_phone,
+            category="B",
+            purpose="appointment_reminder",
+            has_consent=True,
+            current_time=now,
+        )
+
+        call_id = f"out-{b.tenant_id[:8]}-{uuid.uuid4().hex[:8]}"
+        if not compliance.passed:
+            is_after_hours = compliance.reason == "outside_calling_window"
+            sched_dt: datetime | None = None
+            if is_after_hours and "scheduled_for" in compliance.details:
+                try:
+                    sched_dt = datetime.fromisoformat(compliance.details["scheduled_for"])
+                except Exception:
+                    pass
+            db.add(
+                OutboundDispatch(
+                    tenant_id=b.tenant_id,
+                    call_id=call_id,
+                    to_phone=norm_to,
+                    from_phone=from_phone,
+                    purpose="appointment_reminder",
+                    status="queued_after_hours" if is_after_hours else "skipped_compliance",
+                    compliance_passed=False,
+                    compliance_verdict=compliance.to_dict(),
+                    skip_reason=compliance.reason,
+                    created_at=now,
+                    scheduled_for=sched_dt,
+                )
+            )
+            if is_after_hours:
+                b.reminder_sent_at = now
+                queued.append(b.id)
+            else:
+                skipped.append({"booking_id": b.id, "reason": compliance.reason})
+            continue
+
+        db.add(
+            OutboundDispatch(
+                tenant_id=b.tenant_id,
+                call_id=call_id,
+                to_phone=norm_to,
+                from_phone=from_phone,
+                purpose="appointment_reminder",
+                status="queued",
+                compliance_passed=True,
+                compliance_verdict=compliance.to_dict(),
+                created_at=now,
+            )
+        )
+        b.reminder_sent_at = now
+        queued.append(b.id)
+
+    db.commit()
+    return {
+        "reminders_queued": len(queued),
+        "reminders_skipped": len(skipped),
+        "queued_booking_ids": queued,
+        "skipped": skipped,
+    }

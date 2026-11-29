@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from api.app.core.config import settings
+
 logger = logging.getLogger("vedavoice.dnc_scrub")
 
 # Bounded in-memory 31-day LRU cache: phone -> DNCScrubResult
@@ -84,6 +86,19 @@ def scrub_phone_against_dnc(
                     return result
         except Exception:
             pass
+
+    if settings.ENVIRONMENT.lower() in ("prod", "production"):
+        logger.warning(
+            "DNC scrub failing closed in production for %s: no external DNC registry provider configured.",
+            phone_number,
+        )
+        return DNCScrubResult(
+            phone_number=phone_number,
+            is_dnc=True,
+            registry_source="unconfigured_provider_fail_closed",
+            scrubbed_at=now,
+            state=state,
+        )
 
     is_listed = phone_number in _MOCK_DNC_REGISTRY
     source = "federal" if is_listed else "none"

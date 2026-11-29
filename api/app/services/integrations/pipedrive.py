@@ -49,7 +49,10 @@ class PipedriveProvider:
 
     async def exchange_code(self, code: str, redirect_uri: str) -> dict[str, Any]:
         """Exchange authorization code for OAuth token set."""
+        is_prod = settings.ENVIRONMENT.lower() in ("prod", "production")
         if code.startswith("mock_") or self.client_id.startswith("mock_"):
+            if is_prod:
+                raise ValueError("Pipedrive OAuth is not configured for production.")
             return {
                 "access_token": f"pd_access_{code}",
                 "refresh_token": f"pd_refresh_{code}",

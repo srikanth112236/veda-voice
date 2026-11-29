@@ -557,7 +557,7 @@ OUTBOUND CONVERSATION GOAL:
    "I'm calling to verify if that time still works for you, or if you need to reschedule or cancel?"
    - If caller confirms (e.g. 'Yes', 'I'll be there', 'Confirmed'): thank them, confirm their technician will arrive on time, and conclude cleanly.
    - If caller wants to reschedule: offer available dates and use check_availability / reschedule_booking tools.
-   - If caller wants to cancel: confirm cancellation and invoke cancel_booking tool.
+   - If caller wants to cancel: confirm cancellation and invoke cancel_appointment_tool.
 3. VOICEMAIL DETECTION:
    If an answering machine or voicemail beep is detected instead of a live human, leave a concise 12-second message:
    "Hi {lead_display_name}, this is {config.agent_name} with {config.business} reminding you of your appointment{appt_str}. Please give us a call back or check your confirmation link if you need to adjust your time. Have a great day!"
@@ -619,3 +619,44 @@ OUTBOUND CONVERSATION GOAL:
 
     outbound_header = protocol_body + "\n==============================================\n\n"
     return outbound_header + base_prompt
+
+
+def build_outbound_greeting(
+    config: TenantConfig,
+    lead_name: str = "there",
+    purpose: str = "speed_to_lead",
+    service_requested: str = "your requested service",
+    appointment_time: str = "",
+) -> str:
+    """Build the mandatory first-turn outbound disclosure greeting for a given purpose."""
+    lead_display_name = lead_name.strip() if lead_name and lead_name.strip() else "there"
+    service_display = (
+        service_requested.strip()
+        if service_requested and service_requested.strip()
+        else "your requested service"
+    )
+    appt_str = (
+        f" scheduled for {appointment_time.strip()}"
+        if appointment_time and appointment_time.strip()
+        else ""
+    )
+
+    if purpose == "appointment_reminder":
+        return (
+            f"Hi {lead_display_name}! This is {config.agent_name}, an automated assistant calling from "
+            f"{config.business} with a quick reminder about your appointment{appt_str}."
+        )
+    if purpose == "callback_scheduled":
+        return (
+            f"Hi {lead_display_name}! This is {config.agent_name}, an automated assistant returning "
+            f"your requested call from {config.business}."
+        )
+    if purpose == "reactivation":
+        return (
+            f"Hi {lead_display_name}! This is {config.agent_name}, an automated assistant calling from "
+            f"{config.business} to check in regarding {service_display}."
+        )
+    return (
+        f"Hi {lead_display_name}! This is {config.agent_name}, an automated assistant calling from "
+        f"{config.business} regarding your inquiry for {service_display}."
+    )

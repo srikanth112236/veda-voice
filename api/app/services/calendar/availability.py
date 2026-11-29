@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
@@ -60,11 +60,12 @@ def get_or_create_sandbox_calendar(tenant_id: str) -> MockSandboxCalendarProvide
 def _get_tenant_calendar_provider(
     tenant_id: str, db: Session
 ) -> tuple[CalendarProvider | None, str]:
-    """Retrieve connected calendar provider for tenant or None."""
+    """Retrieve connected calendar provider (Google or Microsoft) for tenant or None."""
     integration = db.scalar(
         select(TenantIntegration).where(
             TenantIntegration.tenant_id == tenant_id,
             TenantIntegration.status == "connected",
+            TenantIntegration.provider.in_(["google", "google_calendar", "microsoft", "outlook"]),
         )
     )
     if not integration or not integration.encrypted_tokens:
@@ -87,6 +88,22 @@ def _get_tenant_calendar_provider(
             return get_or_create_sandbox_calendar(tenant_id), integration.calendar_id
 
         if refresh_token:
+            prov_name = (integration.provider or "google").lower().strip()
+            if prov_name in ("microsoft", "outlook"):
+                from api.app.services.calendar.microsoft import MicrosoftOutlookProvider
+
+                return (
+                    cast(
+                        CalendarProvider,
+                        MicrosoftOutlookProvider(
+                            refresh_token=refresh_token,
+                            access_token=access_token,
+                            token_expiry=integration.token_expires_at,
+                        ),
+                    ),
+                    integration.calendar_id,
+                )
+
             provider = GoogleCalendarProvider(
                 refresh_token=refresh_token,
                 access_token=access_token,
@@ -201,20 +218,28 @@ def compute_available_slots(
     ).update({"status": "cancelled"})
     db.commit()
 
-    # 4. Fetch existing database bookings on target date
+    # 4. Fetch existing database bookings overlapping target date (DB stores UTC)
     day_start_tz = datetime.combine(target_date, time(0, 0), tzinfo=tz)
     day_end_tz = datetime.combine(target_date, time(23, 59, 59), tzinfo=tz)
+    day_start_utc = day_start_tz.astimezone(UTC)
+    day_end_utc = day_end_tz.astimezone(UTC)
 
     existing_bookings = db.scalars(
         select(Booking).where(
             Booking.tenant_id == tenant.id,
             Booking.status.in_(["confirmed", "held"]),
-            Booking.start_at >= day_start_tz,
-            Booking.start_at <= day_end_tz,
+            Booking.start_at <= day_end_utc,
+            Booking.end_at >= day_start_utc,
         )
     ).all()
 
-    db_busy_intervals = [Interval(start=b.start_at, end=b.end_at) for b in existing_bookings]
+    db_busy_intervals = [
+        Interval(
+            start=b.start_at if b.start_at.tzinfo else b.start_at.replace(tzinfo=UTC),
+            end=b.end_at if b.end_at.tzinfo else b.end_at.replace(tzinfo=UTC),
+        )
+        for b in existing_bookings
+    ]
 
     # 5. Fetch external calendar busy blocks (Google Calendar FreeBusy)
     cal_provider = custom_provider

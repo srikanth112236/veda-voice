@@ -228,3 +228,78 @@ async def test_instant_outbound_dialer_dispatch() -> None:
         lead_metadata={"lead_name": "Test Lead"},
     )
     assert sip_id == "sip_mock_12345"
+
+
+@pytest.mark.asyncio
+async def test_speed_to_lead_marks_dispatched_closes_lk_client_and_prevents_double_dial(
+    webhook_tenant: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify instant speed-to-lead marks dispatch 'dispatched', closes lk_client, and isn't re-dialed."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from agent.outbound.dialer import process_due_outbound_dispatches
+    from api.app.services.outbound import trigger_speed_to_lead_outbound
+
+    tenant_id = webhook_tenant["tenant_id"]
+    lead_phone = f"+1512{uuid.uuid4().int % 9000000 + 1000000}"
+    dial_calls: list[str] = []
+
+    class FakeAgentDispatch:
+        async def create_dispatch(self, req: Any) -> None:
+            pass
+
+    class FakeSIP:
+        async def create_sip_participant(self, req: Any) -> Any:
+            dial_calls.append(req.sip_call_to)
+
+            class _P:
+                sip_call_id = "sip_stl_1"
+
+            return _P()
+
+    class FakeLiveKitClient:
+        closed = False
+        agent_dispatch = FakeAgentDispatch()
+        sip = FakeSIP()
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    fake_lk = FakeLiveKitClient()
+    monkeypatch.setattr("api.app.services.outbound.build_livekit_api_client", lambda: fake_lk)
+
+    in_window_now = datetime(2026, 12, 1, 18, 0, tzinfo=UTC)  # 1:00 PM ET
+    with SessionLocal() as db:
+        db.add(
+            ConsentRecord(
+                tenant_id=tenant_id,
+                phone_number=lead_phone,
+                category="C",
+                consent_confirmed=True,
+            )
+        )
+        db.commit()
+
+        dispatch, compliance = trigger_speed_to_lead_outbound(
+            db=db,
+            tenant_id=tenant_id,
+            to_phone=lead_phone,
+            caller_name="Sarah Connor",
+            service_requested="Leak Repair",
+            current_time=in_window_now,
+        )
+        assert compliance.passed is True
+        assert dispatch.status == "dispatched"
+
+        await asyncio.sleep(0.05)
+        assert fake_lk.closed is True
+        assert len(dial_calls) == 1
+
+        # Poller must not dial the same dispatch a second time
+        poller_res = await process_due_outbound_dispatches(
+            db=db, lk_api=fake_lk, current_time=in_window_now, tenant_id=tenant_id
+        )
+        assert poller_res["dispatched"] == 0
+        assert len(dial_calls) == 1

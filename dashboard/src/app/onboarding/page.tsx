@@ -681,9 +681,12 @@ export default function OnboardingPage() {
       <div className="space-y-6">
         <div className="flex items-center justify-between pb-4 border-b border-zinc-200">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-zinc-900 flex items-center justify-center font-bold text-white shadow-sm">
-              V
-            </div>
+            <img
+              src="/images/vedasynk-logo.png"
+              alt="VedaSynk Technologies"
+              className="h-7 w-auto object-contain"
+            />
+            <span className="h-5 w-px bg-zinc-200 hidden sm:inline-block" aria-hidden="true" />
             <div>
               <div className="font-bold text-sm text-zinc-900 tracking-tight">VedaVoice Client Onboarding</div>
               <div className="text-[11px] text-zinc-500">Autonomous Multi-Tenant Voice Receptionist Setup</div>

@@ -3,7 +3,7 @@
 import pytest
 
 from agent.config import TenantConfig
-from agent.tools.voicemail import create_voicemail_tool
+from agent.tools.voicemail import create_voicemail_tool, is_voicemail_transcript
 
 
 class MockLiveKitSession:
@@ -67,3 +67,9 @@ async def test_voicemail_tool_drop_execution() -> None:
 
     # Room disconnected cleanly
     assert room.disconnected is True
+
+
+def test_is_voicemail_transcript_heuristic() -> None:
+    assert is_voicemail_transcript("Please leave a message after the tone.") is True
+    assert is_voicemail_transcript("The person you are trying to reach is not available.") is True
+    assert is_voicemail_transcript("Hello, yes I requested a plumbing quote.") is False

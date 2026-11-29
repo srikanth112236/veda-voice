@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.app.core.config import settings
@@ -872,11 +872,14 @@ async def handle_calendly_inbound_webhook(
     if event_type == "invitee.created":
         name = event_payload.get("name") or "Calendly Invitee"
         email = event_payload.get("email")
-        phone = (
-            event_payload.get("text_reminder_number")
-            or event_payload.get("phone")
-            or "+15125550199"
-        )
+        phone = str(
+            event_payload.get("text_reminder_number") or event_payload.get("phone") or ""
+        ).strip()
+        if not phone:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invitee phone number is required for Calendly booking ingestion.",
+            )
         scheduled_event = event_payload.get("scheduled_event", {})
         start_str = scheduled_event.get("start_time")
         end_str = scheduled_event.get("end_time")
@@ -894,42 +897,43 @@ async def handle_calendly_inbound_webhook(
             else start_dt + timedelta(hours=1)
         )
 
-        # Resolve tenant:
-        # 1. Direct tenant_id parameter or payload key
-        # 2. Match existing CRM Contact by phone or email
-        # 3. Match tenant with active Calendly integration
-        # 4. Fallback to active tenant
+        # Resolve tenant strictly (never arbitrary active-tenant fallback or ambiguous match)
         resolved_tenant_id = tenant_id or payload.get("tenant_id")
         tenant = None
         if resolved_tenant_id:
             tenant = db.scalar(select(Tenant).where(Tenant.id == resolved_tenant_id))
 
-        if not tenant and (phone or email):
-            matched_contact = db.scalar(
-                select(Contact)
-                .where(or_(Contact.phone == phone, Contact.email == email))
-                .order_by(Contact.created_at.desc())
-            )
-            if matched_contact:
-                tenant = db.scalar(select(Tenant).where(Tenant.id == matched_contact.tenant_id))
+        if not tenant and not resolved_tenant_id and email:
+            matched_contacts = db.scalars(select(Contact).where(Contact.email == email)).all()
+            unique_tenants = {c.tenant_id for c in matched_contacts}
+            if len(unique_tenants) == 1:
+                tenant = db.scalar(select(Tenant).where(Tenant.id == next(iter(unique_tenants))))
+            elif len(unique_tenants) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Ambiguous Calendly webhook: tenant_id is required.",
+                )
 
-        if not tenant:
-            tenant_integ = db.scalar(
+        if not tenant and not resolved_tenant_id:
+            calendly_integs = db.scalars(
                 select(TenantIntegration).where(
                     TenantIntegration.provider == "calendly",
                     TenantIntegration.status == "connected",
                 )
-            )
-            if tenant_integ:
-                tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_integ.tenant_id))
+            ).all()
+            if len(calendly_integs) == 1:
+                tenant = db.scalar(select(Tenant).where(Tenant.id == calendly_integs[0].tenant_id))
+            elif len(calendly_integs) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Ambiguous Calendly webhook: tenant_id is required when multiple tenants use Calendly.",
+                )
 
         if not tenant:
-            tenant = db.scalar(
-                select(Tenant).where(Tenant.status == "active").order_by(Tenant.created_at.asc())
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing or invalid tenant_id for Calendly webhook.",
             )
-
-        if not tenant:
-            return {"status": "ignored", "reason": "no_active_tenant"}
 
         # 1. Register or update Booking in DB
         booking = Booking(

@@ -219,8 +219,8 @@ export default function CRMPipelinePage() {
       setSmsText("");
       const updated = await api.getCRMContactDetail(contactDetail.id);
       setContactDetail(updated);
-    } catch (err: any) {
-      setSmsStatusMsg(`Send failed: ${err?.message || err}`);
+    } catch (err: unknown) {
+      setSmsStatusMsg(`Send failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSendingSms(false);
     }
@@ -461,8 +461,8 @@ export default function CRMPipelinePage() {
     try {
       const detail = await api.getCRMContactDetail(contactId);
       setContactDetail(detail);
-    } catch (err: any) {
-      console.error("Failed to load contact details:", err);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to load contact details.");
     } finally {
       setLoadingDetail(false);
     }

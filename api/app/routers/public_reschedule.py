@@ -397,8 +397,12 @@ async def handle_carrier_inbound_sms(
             )
     elif settings.TWILIO_AUTH_TOKEN and twilio_sig:
         form_params = dict(await request.form()) if "form" in content_type else {}
+        fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        verify_url = str(request.url)
+        if fwd_proto in ("http", "https"):
+            verify_url = str(request.url.replace(scheme=fwd_proto))
         if not _verify_twilio_signature(
-            str(request.url), form_params, twilio_sig, settings.TWILIO_AUTH_TOKEN
+            verify_url, form_params, twilio_sig, settings.TWILIO_AUTH_TOKEN
         ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

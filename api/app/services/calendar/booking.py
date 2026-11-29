@@ -29,6 +29,34 @@ class SlotUnavailableError(Exception):
     pass
 
 
+def assert_external_calendar_slot_free(
+    cal_provider: CalendarProvider | None,
+    calendar_id: str,
+    slot_start: datetime,
+    slot_end: datetime,
+) -> None:
+    """Verify against real-time external calendar FreeBusy before holding, booking, or rescheduling."""
+    if cal_provider is None:
+        return
+    s_utc = slot_start.astimezone(UTC) if slot_start.tzinfo else slot_start.replace(tzinfo=UTC)
+    e_utc = slot_end.astimezone(UTC) if slot_end.tzinfo else slot_end.replace(tzinfo=UTC)
+    try:
+        busy_blocks = cal_provider.free_busy(calendar_id, s_utc, e_utc)
+    except Exception as exc:
+        logger.warning(
+            "Real-time external free_busy check failed (%s); skipping external block.", exc
+        )
+        return
+
+    for block in busy_blocks:
+        b_s = block.start.astimezone(UTC) if block.start.tzinfo else block.start.replace(tzinfo=UTC)
+        b_e = block.end.astimezone(UTC) if block.end.tzinfo else block.end.replace(tzinfo=UTC)
+        if b_s < e_utc and b_e > s_utc:
+            raise SlotUnavailableError(
+                f"Slot {slot_start.isoformat()} conflicts with an existing external calendar event."
+            )
+
+
 def hold_time_slot(
     tenant_id: str,
     slot_start: datetime,
@@ -62,10 +90,11 @@ def hold_time_slot(
             if tech:
                 assigned_staff_id = tech.id
 
-    # Check for existing active booking
+    # Check for existing overlapping active booking
     conflict_query = select(Booking).where(
         Booking.tenant_id == tenant_id,
-        Booking.start_at == slot_start,
+        Booking.start_at < slot_end,
+        Booking.end_at > slot_start,
         Booking.status.in_(["confirmed", "held"]),
     )
     if assigned_staff_id:
@@ -82,6 +111,9 @@ def hold_time_slot(
         raise SlotUnavailableError(
             f"Slot starting at {slot_start.isoformat()} is no longer available."
         )
+
+    cal_provider, calendar_id = _get_tenant_calendar_provider(tenant_id, db)
+    assert_external_calendar_slot_free(cal_provider, calendar_id, slot_start, slot_end)
 
     from api.app.services.locations import resolve_location_for_caller
 
@@ -164,10 +196,11 @@ def confirm_booking(
             if tech:
                 assigned_staff_id = tech.id
 
-    # 3. Check for conflicting active bookings (unless it is our held slot)
+    # 3. Check for conflicting overlapping active bookings (unless it is our held slot)
     conflict_query = select(Booking).where(
         Booking.tenant_id == tenant_id,
-        Booking.start_at == slot_start,
+        Booking.start_at < slot_end,
+        Booking.end_at > slot_start,
         Booking.status == "confirmed",
     )
     if assigned_staff_id:
@@ -186,11 +219,13 @@ def confirm_booking(
         if staff_rec:
             tech_name = staff_rec.name
 
-    # 4. Create External Calendar Event (Google Calendar with Meet link)
+    # 4. Real-time external FreeBusy check & Create External Calendar Event
     cal_provider = custom_provider
     calendar_id = "primary"
     if cal_provider is None:
         cal_provider, calendar_id = _get_tenant_calendar_provider(tenant_id, db)
+
+    assert_external_calendar_slot_free(cal_provider, calendar_id, slot_start, slot_end)
 
     calendar_event_id: str | None = None
     meet_link: str | None = None

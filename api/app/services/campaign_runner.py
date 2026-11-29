@@ -193,10 +193,13 @@ def run_campaign_step(
         db.add(outbound_call)
 
         # Dispatch via LiveKit
-        trunk_id = "ST_outbound_twilio_elastic"
+        from api.app.core.config import settings
+
+        trunk_id = settings.LIVEKIT_SIP_OUTBOUND_TRUNK_ID
         metadata = {
             "tenant_id": campaign.tenant_id,
             "call_id": call_id,
+            "direction": "outbound",
             "recipient_name": contact.recipient_name,
             "purpose": campaign.purpose,
             "campaign_id": campaign.id,
@@ -312,8 +315,10 @@ def handle_campaign_contact_outcome(
         campaign.completed_contacts += 1
         campaign.successful_contacts += 1
 
-    elif outcome in ("answered_declined", "voicemail_left"):
+    elif outcome in ("answered_declined", "voicemail_left", "invalid_number"):
         contact.status = "completed"
+        if outcome == "invalid_number":
+            contact.skip_reason = "sip_invalid_number"
         campaign.completed_contacts += 1
 
     elif outcome in ("no_answer", "busy", "failed"):

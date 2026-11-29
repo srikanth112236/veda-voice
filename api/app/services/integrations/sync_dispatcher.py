@@ -124,7 +124,30 @@ def dispatch_all_crm_and_webhook_sync(call_id: str, db: Session | None = None) -
                     logger.error("Failed to sync call %s to %s: %s", call_id, crm.provider, err)
 
         # 1b. Enqueue to Transactional Outbox for OAuth CRM connections (FR-INT-3)
+        hipaa_redacted = bool(pack_info.get("requires_hipaa_baa") and not hipaa_baa_active)
+        safe_summary = (
+            "[REDACTED - HIPAA BAA Required for External CRM Sync]"
+            if hipaa_redacted
+            else (call.message.get("summary", "") if isinstance(call.message, dict) else "")
+        )
         try:
+            enqueued_total = 0
+            if contact is not None:
+                contact_jobs = enqueue_crm_outbox(
+                    db=db,
+                    tenant_id=call.tenant_id,
+                    entity="contact",
+                    internal_id=contact.id,
+                    op="upsert",
+                    payload={
+                        "name": contact.name,
+                        "phone": contact.phone,
+                        "email": contact.email,
+                        "source": contact.source,
+                        "stage": contact.stage,
+                    },
+                )
+                enqueued_total += len(contact_jobs)
             outbox_jobs = enqueue_crm_outbox(
                 db=db,
                 tenant_id=call.tenant_id,
@@ -134,14 +157,18 @@ def dispatch_all_crm_and_webhook_sync(call_id: str, db: Session | None = None) -
                 payload={
                     "call_id": call.call_id,
                     "contact_id": call.contact_id,
+                    "direction": call.direction,
                     "duration_s": call.duration_s,
                     "outcome": call.outcome,
                     "sentiment_label": call.sentiment_label,
-                    "recording_url": call.recording_url,
-                    "summary": call.message.get("summary") if call.message else "",
+                    "recording_url": None if hipaa_redacted else call.recording_url,
+                    "summary": safe_summary,
                 },
             )
-            results["outbox_enqueued"] = len(outbox_jobs)
+            enqueued_total += len(outbox_jobs)
+            if enqueued_total > 0:
+                db.commit()
+            results["outbox_enqueued"] = enqueued_total
         except Exception as err:
             logger.error("Failed to enqueue CRM outbox for call %s: %s", call_id, err)
 
@@ -158,9 +185,9 @@ def dispatch_all_crm_and_webhook_sync(call_id: str, db: Session | None = None) -
             "urgency": call.urgency,
             "sentiment_label": call.sentiment_label,
             "sentiment_score": call.sentiment_score,
-            "recording_url": call.recording_url,
-            "transcript_turns": len(call.transcript),
-            "summary": call.message.get("summary") if call.message else "",
+            "recording_url": None if hipaa_redacted else call.recording_url,
+            "transcript_turns": 0 if hipaa_redacted else len(call.transcript),
+            "summary": safe_summary,
             "started_at": call.started_at.isoformat(),
             "ended_at": call.ended_at.isoformat() if call.ended_at else None,
         }

@@ -116,6 +116,7 @@ class CallStartRequest(BaseModel):
     caller_number: str = ""
     call_id: str
     direction: str = "inbound"  # "inbound" | "outbound"
+    allow_overflow: bool = False
 
 
 class CallTurnRequest(BaseModel):
@@ -773,13 +774,26 @@ def start_call(payload: CallStartRequest, db: Session = Depends(get_db)) -> Any:
             sc.tags = sc_tags
         db.commit()
 
-    # Concurrency calculations
+    # Concurrency calculations (exclude overflow_intake from primary active count)
     active_tenant_inbound = (
         db.scalar(
             select(func.count(Call.id)).where(
                 Call.tenant_id == tenant.id,
                 Call.ended_at.is_(None),
-                Call.outcome.not_in(terminal_outcomes),
+                Call.outcome.not_in([*terminal_outcomes, "overflow_intake"]),
+                Call.direction == "inbound",
+                Call.started_at >= stale_cutoff,
+            )
+        )
+        or 0
+    )
+
+    active_tenant_overflow = (
+        db.scalar(
+            select(func.count(Call.id)).where(
+                Call.tenant_id == tenant.id,
+                Call.ended_at.is_(None),
+                Call.outcome == "overflow_intake",
                 Call.direction == "inbound",
                 Call.started_at >= stale_cutoff,
             )
@@ -837,6 +851,61 @@ def start_call(payload: CallStartRequest, db: Session = Depends(get_db)) -> Any:
         global_active = active_global_inbound
 
     if tenant_active >= tenant_cap:
+        # Overflow intake buffer (+5 slots) when enabled on inbound calls and global capacity allows
+        if (
+            not is_outbound
+            and payload.allow_overflow
+            and active_tenant_overflow < 5
+            and global_active < global_cap
+        ):
+            now_ts = datetime.now(UTC)
+            config = _build_tenant_config(tenant, payload.call_id, max_duration_s=120, db=db)
+            call_token = create_access_token(
+                {
+                    "sub": "livekit-agent",
+                    "role": "agent",
+                    "tenant_id": tenant.id,
+                    "call_id": payload.call_id,
+                }
+            )
+            overflow_call = db.scalar(
+                select(Call).where(
+                    Call.tenant_id == tenant.id,
+                    Call.call_id == payload.call_id,
+                )
+            )
+            if not overflow_call:
+                db.add(
+                    Call(
+                        tenant_id=tenant.id,
+                        call_id=payload.call_id,
+                        caller_number=payload.caller_number,
+                        dialed_number=payload.dialed_number,
+                        direction=direction,
+                        started_at=now_ts,
+                        outcome="overflow_intake",
+                        tags=["busy_spike", "overflow_intake"],
+                    )
+                )
+                db.commit()
+            return CallStartResponse(
+                allow=True,
+                reason="overflow_intake",
+                overload_action="intake_and_wait",
+                message=(
+                    f"All {tenant_cap} lines for {tenant.name} are busy right now, "
+                    "but I can take your details and preferred date while we check for an open line."
+                ),
+                call_id=payload.call_id,
+                tenant_id=tenant.id,
+                call_token=call_token,
+                config=config,
+                active_tenant_concurrency=tenant_active,
+                max_tenant_concurrency=tenant_cap,
+                active_global_concurrency=global_active,
+                max_global_concurrency=global_cap,
+            )
+
         # Persist missed/busy call record so it surfaces in portal inbox for instant callback
         try:
             now_ts = datetime.now(UTC)
@@ -955,6 +1024,57 @@ def start_call(payload: CallStartRequest, db: Session = Depends(get_db)) -> Any:
         active_global_concurrency=global_active + 1,
         max_global_concurrency=global_cap,
     )
+
+
+@router.post("/calls/{call_id}/promote")
+def promote_overflow_call(
+    call_id: str,
+    authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Promote an overflow_intake call to in_progress once a tenant concurrency slot frees up."""
+    claims = _verify_agent_token(authorization)
+    tenant_id = claims["tenant_id"]
+
+    tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
+    if not tenant:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    stale_cutoff = datetime.now(UTC) - timedelta(minutes=15)
+    active_inbound = (
+        db.scalar(
+            select(func.count(Call.id)).where(
+                Call.tenant_id == tenant_id,
+                Call.direction == "inbound",
+                Call.outcome == "in_progress",
+                Call.started_at >= stale_cutoff,
+            )
+        )
+        or 0
+    )
+
+    if active_inbound >= tenant.max_concurrent_calls:
+        return {
+            "promoted": False,
+            "active_inbound": active_inbound,
+            "max_concurrent_calls": tenant.max_concurrent_calls,
+        }
+
+    call_row = db.scalar(
+        select(Call).where(
+            Call.tenant_id == tenant_id,
+            Call.call_id == call_id,
+        )
+    )
+    if call_row and call_row.outcome == "overflow_intake":
+        call_row.outcome = "in_progress"
+        db.commit()
+
+    return {
+        "promoted": True,
+        "active_inbound": active_inbound + 1,
+        "max_concurrent_calls": tenant.max_concurrent_calls,
+    }
 
 
 @router.post("/calls/complete")
@@ -1244,6 +1364,25 @@ def save_call_record_from_agent(
 
     db.commit()
 
+    # Auto-queue compliance-gated callback on abandoned/busy inbound calls (15-min dedup)
+    if (
+        call.tenant_id
+        and call.direction == "inbound"
+        and call.outcome in ("abandoned", "busy")
+        and call.caller_number
+    ):
+        try:
+            from api.app.services.outbound import schedule_missed_call_callback
+
+            schedule_missed_call_callback(
+                db=db,
+                tenant_id=call.tenant_id,
+                caller_phone=call.caller_number,
+                source_call_id=call.call_id,
+            )
+        except Exception as cb_err:
+            logger.debug("Auto missed-call callback skipped: %s", cb_err)
+
     # Enqueue instant owner alert, Google Sheets writeback, and external CRM/webhook sync
     background_tasks.add_task(dispatch_call_notifications, payload.call_id)
     background_tasks.add_task(sync_call_result_to_sheets, payload.call_id)
@@ -1291,6 +1430,12 @@ class BookSlotRequest(BaseModel):
 
 class CancelBookingRequest(BaseModel):
     booking_id: str
+
+
+class RescheduleBookingRequest(BaseModel):
+    booking_id: str
+    new_start_iso: str
+    notes: str | None = None
 
 
 def _verify_agent_token(authorization: str | None) -> dict[str, Any]:
@@ -1490,6 +1635,118 @@ def cancel_appointment_booking(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
         ) from err
+
+
+@router.post("/calendar/reschedule")
+def reschedule_appointment_booking(
+    payload: RescheduleBookingRequest,
+    authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reschedule an existing appointment to a new start ISO datetime and sync calendar."""
+    from datetime import timedelta
+
+    from api.app.models.booking import Booking
+
+    claims = _verify_agent_token(authorization)
+    tenant_id = claims["tenant_id"]
+
+    booking = db.scalar(
+        select(Booking).where(
+            Booking.id == payload.booking_id,
+            Booking.tenant_id == tenant_id,
+        )
+    )
+    if not booking:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    if booking.status in ("cancelled", "completed"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Booking is {booking.status} and cannot be rescheduled.",
+        )
+
+    try:
+        new_start_dt = datetime.fromisoformat(payload.new_start_iso)
+    except Exception as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid new_start_iso datetime format.",
+        ) from err
+
+    if new_start_dt.tzinfo is None:
+        from zoneinfo import ZoneInfo
+
+        tenant_rec = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
+        tz_name = tenant_rec.timezone if tenant_rec and tenant_rec.timezone else "America/Chicago"
+        try:
+            local_tz = ZoneInfo(tz_name)
+        except Exception:
+            local_tz = ZoneInfo("America/Chicago")
+        new_start_dt = new_start_dt.replace(tzinfo=local_tz).astimezone(UTC)
+
+    duration_min = 60
+    if booking.start_at and booking.end_at:
+        duration_min = max(15, int((booking.end_at - booking.start_at).total_seconds() / 60))
+    new_end_dt = new_start_dt + timedelta(minutes=duration_min)
+
+    conflict = db.scalar(
+        select(Booking).where(
+            Booking.tenant_id == tenant_id,
+            Booking.id != booking.id,
+            Booking.status.in_(["confirmed", "held"]),
+            Booking.start_at < new_end_dt,
+            Booking.end_at > new_start_dt,
+        )
+    )
+    if conflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Requested slot conflicts with another booking.",
+        )
+
+    from api.app.services.calendar.availability import _get_tenant_calendar_provider
+    from api.app.services.calendar.booking import (
+        SlotUnavailableError,
+        assert_external_calendar_slot_free,
+    )
+
+    cal_provider, cal_id = _get_tenant_calendar_provider(tenant_id, db)
+    try:
+        assert_external_calendar_slot_free(cal_provider, cal_id, new_start_dt, new_end_dt)
+    except SlotUnavailableError as ext_err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(ext_err),
+        ) from ext_err
+
+    booking.start_at = new_start_dt
+    booking.end_at = new_end_dt
+    booking.status = "confirmed"
+    if payload.notes:
+        booking.notes = f"{booking.notes or ''}\n[Rescheduled via Voice]: {payload.notes}".strip()
+
+    if booking.calendar_event_id:
+        try:
+            from api.app.services.calendar.availability import _get_tenant_calendar_provider
+
+            cal_provider, cal_id = _get_tenant_calendar_provider(tenant_id, db)
+            if cal_provider and cal_id:
+                cal_provider.update_event(
+                    calendar_id=cal_id,
+                    event_id=booking.calendar_event_id,
+                    changes={"start": new_start_dt, "end": new_end_dt},
+                )
+        except Exception as cal_err:
+            logger.warning("Calendar sync warning during voice reschedule: %s", cal_err)
+
+    db.commit()
+    db.refresh(booking)
+    return {
+        "status": "rescheduled",
+        "booking_id": booking.id,
+        "start_at": new_start_dt.isoformat(),
+        "end_at": new_end_dt.isoformat(),
+    }
 
 
 class SendBookingLinkRequest(BaseModel):

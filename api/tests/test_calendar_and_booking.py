@@ -416,3 +416,55 @@ def test_voice_agent_calendar_tools_flow() -> None:
 
     finally:
         db.close()
+
+
+def test_overlapping_mid_slot_hold_and_booking_rejected() -> None:
+    """Booking 10:00-11:00 must block overlapping 10:30-11:00 hold and confirm."""
+    from api.app.services.calendar.booking import hold_time_slot
+
+    db = SessionLocal()
+    suffix = uuid.uuid4().hex[:6]
+    try:
+        tenant = Tenant(
+            name=f"Overlap Plumbing {suffix}",
+            timezone="America/New_York",
+            status="active",
+        )
+        db.add(tenant)
+        db.commit()
+
+        tz = ZoneInfo("America/New_York")
+        slot_10 = datetime(2026, 12, 4, 10, 0, tzinfo=tz)
+        slot_1030 = datetime(2026, 12, 4, 10, 30, tzinfo=tz)
+
+        confirm_booking(
+            tenant_id=tenant.id,
+            slot_start=slot_10,
+            duration_minutes=60,
+            customer_name="Alice",
+            customer_phone="+15125550101",
+            call_id="call-ov-1",
+            db=db,
+        )
+
+        with pytest.raises(SlotUnavailableError):
+            hold_time_slot(
+                tenant_id=tenant.id,
+                slot_start=slot_1030,
+                duration_minutes=30,
+                call_id="call-ov-2",
+                db=db,
+            )
+
+        with pytest.raises(SlotUnavailableError):
+            confirm_booking(
+                tenant_id=tenant.id,
+                slot_start=slot_1030,
+                duration_minutes=30,
+                customer_name="Bob",
+                customer_phone="+15125550102",
+                call_id="call-ov-3",
+                db=db,
+            )
+    finally:
+        db.close()

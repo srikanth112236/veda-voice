@@ -7,7 +7,12 @@ export function PublicFooter() {
   return (
     <footer className="border-t border-[var(--border-hairline)] bg-[var(--surface-canvas)]">
       <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 sm:px-6 py-8 md:flex-row md:items-center md:justify-between">
-        <div className="space-y-1">
+        <div className="space-y-2">
+          <img
+            src="/images/vedasynk-logo.png"
+            alt="VedaSynk Technologies"
+            className="h-6 w-auto object-contain"
+          />
           <div className="font-mono text-xs font-semibold text-[var(--ink-primary)]">
             VedaVoice Control Plane
           </div>

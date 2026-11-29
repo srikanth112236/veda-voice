@@ -37,11 +37,12 @@ class GoogleCalendarProvider:
     def _ensure_access_token(self) -> str:
         """Refresh OAuth access token if expired or missing."""
         now = datetime.now(UTC)
-        if (
-            self.access_token
-            and self.token_expiry
-            and self.token_expiry > (now + timedelta(seconds=60))
-        ):
+        expiry = (
+            self.token_expiry
+            if (self.token_expiry is None or self.token_expiry.tzinfo is not None)
+            else self.token_expiry.replace(tzinfo=UTC)
+        )
+        if self.access_token and expiry and expiry > (now + timedelta(seconds=60)):
             return self.access_token
 
         if not self.refresh_token:

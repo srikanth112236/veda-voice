@@ -107,7 +107,12 @@ def get_hubspot_auth_url(
 
     provider = HubSpotProvider()
     state_token = create_access_token(
-        {"tenant_id": tenant_id, "user_id": user.id, "nonce": uuid.uuid4().hex[:8]}
+        {
+            "tenant_id": tenant_id,
+            "user_id": user.id,
+            "flow": "crm_oauth_hubspot",
+            "nonce": uuid.uuid4().hex[:8],
+        }
     )
     auth_url = provider.authorize_url(
         tenant_id=tenant_id,
@@ -140,7 +145,7 @@ async def hubspot_oauth_callback(
 ) -> Any:
     """Handle OAuth redirect, exchange code for tokens, and store encrypted connection."""
     payload = decode_access_token(state)
-    if not payload or not payload.get("tenant_id"):
+    if not payload or not payload.get("tenant_id") or payload.get("flow") != "crm_oauth_hubspot":
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state token.")
 
     tenant_id = payload["tenant_id"]
@@ -231,7 +236,12 @@ def get_ghl_auth_url(
 
     provider = HighLevelProvider()
     state_token = create_access_token(
-        {"tenant_id": tenant_id, "user_id": user.id, "nonce": uuid.uuid4().hex[:8]}
+        {
+            "tenant_id": tenant_id,
+            "user_id": user.id,
+            "flow": "crm_oauth_gohighlevel",
+            "nonce": uuid.uuid4().hex[:8],
+        }
     )
     auth_url = provider.authorize_url(
         tenant_id=tenant_id,
@@ -255,7 +265,11 @@ async def ghl_oauth_callback(
 ) -> Any:
     """Handle GHL OAuth redirect, exchange code for tokens & locationId, and store encrypted connection."""
     payload = decode_access_token(state)
-    if not payload or not payload.get("tenant_id"):
+    if (
+        not payload
+        or not payload.get("tenant_id")
+        or payload.get("flow") != "crm_oauth_gohighlevel"
+    ):
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state token.")
 
     tenant_id = payload["tenant_id"]
@@ -345,7 +359,12 @@ def get_pipedrive_auth_url(
 
     provider = PipedriveProvider()
     state_token = create_access_token(
-        {"tenant_id": tenant_id, "user_id": user.id, "nonce": uuid.uuid4().hex[:8]}
+        {
+            "tenant_id": tenant_id,
+            "user_id": user.id,
+            "flow": "crm_oauth_pipedrive",
+            "nonce": uuid.uuid4().hex[:8],
+        }
     )
     auth_url = provider.authorize_url(
         tenant_id=tenant_id,
@@ -369,7 +388,7 @@ async def pipedrive_oauth_callback(
 ) -> Any:
     """Handle Pipedrive OAuth redirect, exchange code for tokens, and store encrypted connection."""
     payload = decode_access_token(state)
-    if not payload or not payload.get("tenant_id"):
+    if not payload or not payload.get("tenant_id") or payload.get("flow") != "crm_oauth_pipedrive":
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state token.")
 
     tenant_id = payload["tenant_id"]

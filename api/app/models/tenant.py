@@ -31,7 +31,7 @@ class Tenant(Base):
     status: Mapped[str] = mapped_column(
         String(32), default="active", nullable=False
     )  # active, suspended, trial
-    max_concurrent_calls: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    max_concurrent_calls: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     max_concurrent_outbound: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     monthly_minute_quota: Mapped[int] = mapped_column(Integer, default=500, nullable=False)
     config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

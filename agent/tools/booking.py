@@ -32,11 +32,13 @@ def _execute_in_process_calendar_call(
         CancelBookingRequest,
         CheckAvailabilityRequest,
         HoldSlotRequest,
+        RescheduleBookingRequest,
         SendBookingLinkRequest,
         cancel_appointment_booking,
         confirm_appointment_booking,
         get_slot_availability,
         hold_appointment_slot,
+        reschedule_appointment_booking,
         send_self_serve_booking_link_sync,
     )
 
@@ -74,6 +76,13 @@ def _execute_in_process_calendar_call(
                 db=db,
             )
             return dict(res_cancel)
+        if clean_endpoint == "reschedule":
+            res_resched = reschedule_appointment_booking(
+                payload=RescheduleBookingRequest(**payload),
+                authorization=auth_hdr,
+                db=db,
+            )
+            return dict(res_resched)
         if clean_endpoint == "send-link":
             res_send = send_self_serve_booking_link_sync(
                 payload=SendBookingLinkRequest(**payload),
@@ -218,6 +227,24 @@ def cancel_appointment(
     return _call_internal_calendar_api(
         endpoint_path="cancel",
         payload={"booking_id": booking_id},
+        call_token=call_token,
+    )
+
+
+def reschedule_appointment(
+    call_token: str,
+    booking_id: str,
+    new_start_iso: str,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Reschedule an existing booking to a new ISO start time."""
+    return _call_internal_calendar_api(
+        endpoint_path="reschedule",
+        payload={
+            "booking_id": booking_id,
+            "new_start_iso": new_start_iso,
+            "notes": notes,
+        },
         call_token=call_token,
     )
 
@@ -456,6 +483,27 @@ def create_booking_tools(call_token: str, caller_phone: str = "") -> list[Functi
         except Exception as e:
             return f"Error cancelling appointment: {e}"
 
+    @function_tool(description="Reschedule an existing appointment booking to a new date and time.")
+    async def reschedule_booking(
+        booking_id: Annotated[str, "Booking ID of the existing appointment"],
+        new_start_iso: Annotated[str, "New appointment start time in ISO 8601 format"],
+        notes: Annotated[str | None, "Optional reason or notes for rescheduling"] = None,
+    ) -> str:
+        """Reschedule an existing booking."""
+        try:
+            res = await asyncio.to_thread(
+                reschedule_appointment,
+                call_token=call_token,
+                booking_id=booking_id.strip(),
+                new_start_iso=new_start_iso.strip(),
+                notes=notes.strip() if notes else None,
+            )
+            if res.get("status") == "rescheduled":
+                return f"Appointment {booking_id} has been rescheduled to {res.get('start_at', new_start_iso)}."
+            return f"Could not reschedule appointment: {res.get('message', 'Slot unavailable.')}"
+        except Exception as e:
+            return f"Error rescheduling appointment: {e}"
+
     @function_tool(
         description="Text a direct self-serve booking link (Calendly or scheduling portal) straight to the caller's phone via SMS if they prefer to choose a time on their phone, book online, or schedule later."
     )
@@ -493,5 +541,6 @@ def create_booking_tools(call_token: str, caller_phone: str = "") -> list[Functi
         hold_slot_tool,
         book_appointment_tool,
         cancel_appointment_tool,
+        reschedule_booking,
         send_booking_link_tool,
     ]

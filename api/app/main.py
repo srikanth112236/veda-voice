@@ -801,6 +801,122 @@ async def _crm_outbox_sweeper_loop(
             logger.warning("CRM Outbox Sweeper cycle encountered error: %s", exc)
 
 
+_OUTBOUND_SCHEDULER_LOCK = asyncio.Lock()
+
+
+async def run_outbound_scheduler_cycle(
+    current_time: datetime | None = None,
+    run_reminders: bool = True,
+) -> dict[str, int]:
+    """Run strict-timing campaign steps, 24h voice reminders, and due outbound dispatches."""
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import text
+
+    from agent.outbound.dialer import process_due_outbound_dispatches
+    from api.app.models.outbound import VoiceCampaign
+    from api.app.services.campaign_runner import (
+        _BACKGROUND_TASKS as _CAMPAIGN_BG_TASKS,
+    )
+    from api.app.services.campaign_runner import (
+        run_campaign_step,
+    )
+    from api.app.services.outbound import (
+        build_livekit_api_client,
+        dispatch_24h_voice_reminders,
+    )
+
+    if _OUTBOUND_SCHEDULER_LOCK.locked():
+        return {"campaigns_run": 0, "reminders_queued": 0, "dispatched": 0}
+
+    async with _OUTBOUND_SCHEDULER_LOCK:
+        now = current_time or datetime.now(UTC)
+        campaigns_run = 0
+        reminders_queued = 0
+        dispatched = 0
+        lk_client: Any = build_livekit_api_client()
+
+        try:
+            with SessionLocal() as db:
+                # Multi-replica advisory lock on PostgreSQL
+                is_pg = bool(db.bind and db.bind.dialect.name == "postgresql")
+                if is_pg:
+                    got_lock = db.scalar(text("SELECT pg_try_advisory_lock(8842101)"))
+                    if not got_lock:
+                        return {"campaigns_run": 0, "reminders_queued": 0, "dispatched": 0}
+
+                try:
+                    running_campaigns = db.scalars(
+                        select(VoiceCampaign).where(VoiceCampaign.status == "running")
+                    ).all()
+                    for camp in running_campaigns:
+                        tenant = db.scalar(select(Tenant).where(Tenant.id == camp.tenant_id))
+                        tz_name = (
+                            tenant.timezone if tenant and tenant.timezone else "America/Chicago"
+                        )
+                        try:
+                            local_hhmm = now.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
+                        except Exception:
+                            local_hhmm = now.strftime("%H:%M")
+                        win_start = getattr(camp, "schedule_window_start", "09:00") or "09:00"
+                        win_end = getattr(camp, "schedule_window_end", "18:00") or "18:00"
+                        if win_start <= local_hhmm <= win_end:
+                            run_campaign_step(
+                                campaign_id=camp.id, db=db, lk_api=lk_client, current_time=now
+                            )
+                            campaigns_run += 1
+
+                    if run_reminders:
+                        rem_res = dispatch_24h_voice_reminders(db=db, current_time=now)
+                        raw_rem = rem_res.get("reminders_queued", 0)
+                        reminders_queued = raw_rem if isinstance(raw_rem, int) else 0
+
+                    if lk_client is not None:
+                        dial_res = await process_due_outbound_dispatches(
+                            db=db, lk_api=lk_client, current_time=now
+                        )
+                        dispatched = int(dial_res.get("dispatched", 0) or 0)
+                finally:
+                    if is_pg:
+                        db.execute(text("SELECT pg_advisory_unlock(8842101)"))
+        finally:
+            if _CAMPAIGN_BG_TASKS:
+                await asyncio.gather(*list(_CAMPAIGN_BG_TASKS), return_exceptions=True)
+            if lk_client is not None and hasattr(lk_client, "aclose"):
+                try:
+                    await lk_client.aclose()
+                except Exception:
+                    pass
+
+        return {
+            "campaigns_run": campaigns_run,
+            "reminders_queued": reminders_queued,
+            "dispatched": dispatched,
+        }
+
+
+async def _outbound_scheduler_loop(
+    stop_event: asyncio.Event, interval_seconds: float = 60.0
+) -> None:
+    """Periodic 60s outbound campaign & 15m 24h-voice-reminder scheduler loop."""
+    logger = logging.getLogger("vedavoice.outbound_scheduler")
+    logger.info("Outbound scheduler loop started (interval: %ss).", interval_seconds)
+    tick = 0
+    while not stop_event.is_set():
+        try:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+                break
+            except TimeoutError:
+                pass
+            tick += 1
+            await run_outbound_scheduler_cycle(run_reminders=(tick % 15 == 1))
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("Outbound scheduler cycle error: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> Any:
     """Startup and shutdown lifecycle with automated outbox sweeper."""
@@ -809,17 +925,22 @@ async def lifespan(app: FastAPI) -> Any:
     except Exception as exc:
         logging.getLogger("uvicorn.error").error(f"Startup DB init error: {exc}")
 
-    # Start automated 60-second background outbox sweeper
+    # Start automated 60-second background outbox sweeper & outbound scheduler
     stop_event = asyncio.Event()
     sweeper_task = asyncio.create_task(_crm_outbox_sweeper_loop(stop_event))
+    outbound_task = asyncio.create_task(_outbound_scheduler_loop(stop_event))
 
     try:
         yield
     finally:
         stop_event.set()
         sweeper_task.cancel()
+        outbound_task.cancel()
         try:
-            await asyncio.wait_for(sweeper_task, timeout=5.0)
+            await asyncio.wait_for(
+                asyncio.gather(sweeper_task, outbound_task, return_exceptions=True),
+                timeout=5.0,
+            )
         except (asyncio.CancelledError, TimeoutError, Exception):
             pass
 

@@ -6,11 +6,10 @@ import hashlib
 import hmac
 import json
 import logging
-import urllib.error
-import urllib.request
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -34,6 +33,18 @@ def deliver_webhook_event(
     timeout_s: float = 5.0,
 ) -> dict[str, Any]:
     """Execute synchronous or test HTTP POST delivery of signed webhook payload."""
+    from api.app.core.deps import validate_public_webhook_url
+
+    try:
+        safe_url = validate_public_webhook_url(target_url)
+    except Exception as sec_err:
+        logger.warning("Webhook delivery blocked by SSRF guard for %s: %s", target_url, sec_err)
+        return {
+            "status": "blocked",
+            "error": str(getattr(sec_err, "detail", sec_err)),
+            "event": event_name,
+        }
+
     data = {
         "event": event_name,
         "timestamp": datetime.now(UTC).isoformat(),
@@ -50,11 +61,22 @@ def deliver_webhook_event(
     if sig:
         headers["X-VedaVoice-Signature"] = f"sha256={sig}"
 
-    req = urllib.request.Request(target_url, data=json_bytes, headers=headers, method="POST")
-
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as response:
-            status_code = response.getcode()
+        with httpx.Client(follow_redirects=False, timeout=timeout_s) as http_client:
+            response = http_client.post(safe_url, content=json_bytes, headers=headers)
+            if 300 <= response.status_code < 400:
+                logger.warning(
+                    "Webhook redirect blocked by SSRF guard for %s: HTTP %s",
+                    target_url,
+                    response.status_code,
+                )
+                return {
+                    "status": "blocked",
+                    "error": f"Webhook redirects are not allowed (HTTP {response.status_code}).",
+                    "event": event_name,
+                }
+            response.raise_for_status()
+            status_code = response.status_code
             logger.info("Webhook delivered successfully to %s: HTTP %s", target_url, status_code)
             return {"status": "delivered", "status_code": status_code, "event": event_name}
     except Exception as err:

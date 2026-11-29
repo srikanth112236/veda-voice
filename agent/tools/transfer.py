@@ -8,8 +8,10 @@ Adheres strictly to SRS Section 5.3 (FR-CALL-4, FR-CALL-5):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 from typing import Annotated, Any, cast
 
 from livekit.agents import FunctionTool, function_tool
@@ -20,12 +22,13 @@ from agent.config_client import default_api_client
 logger = logging.getLogger("receptionist.tools.transfer")
 
 
-def resolve_escalation_target(
+def resolve_escalation_targets(
     config: TenantConfig,
     reason: str,
     priority: str = "normal",
-) -> str:
-    """Resolve destination transfer number, honoring tenant custom escalation_rules first."""
+) -> list[str]:
+    """Resolve ordered, deduplicated failover transfer numbers for cascade."""
+    candidates: list[str] = []
     reason_low = (reason or "").strip().lower()
     for rule in getattr(config, "escalation_rules", None) or []:
         if not isinstance(rule, dict):
@@ -36,18 +39,42 @@ def resolve_escalation_target(
             continue
         cond_tokens = [tok for tok in cond.replace("_", " ").split() if len(tok) >= 3]
         if cond in reason_low or (cond_tokens and any(tok in reason_low for tok in cond_tokens)):
-            return target
+            candidates.append(target)
 
     if priority == "emergency":
-        return (
-            getattr(config, "location_emergency_phone", None)
-            or getattr(config, "location_transfer_number", None)
-            or config.transfer_number
-            or ""
-        ).strip()
-    return (
-        getattr(config, "location_transfer_number", None) or config.transfer_number or ""
-    ).strip()
+        candidates.extend(
+            [
+                str(getattr(config, "location_emergency_phone", "") or "").strip(),
+                str(getattr(config, "location_transfer_number", "") or "").strip(),
+                str(config.transfer_number or "").strip(),
+            ]
+        )
+    else:
+        candidates.extend(
+            [
+                str(getattr(config, "location_transfer_number", "") or "").strip(),
+                str(config.transfer_number or "").strip(),
+                str(getattr(config, "location_emergency_phone", "") or "").strip(),
+            ]
+        )
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for num in candidates:
+        if num and num not in seen:
+            seen.add(num)
+            ordered.append(num)
+    return ordered
+
+
+def resolve_escalation_target(
+    config: TenantConfig,
+    reason: str,
+    priority: str = "normal",
+) -> str:
+    """Resolve primary destination transfer number, honoring tenant custom escalation_rules first."""
+    targets = resolve_escalation_targets(config, reason=reason, priority=priority)
+    return targets[0] if targets else ""
 
 
 def create_transfer_tool(
@@ -56,6 +83,10 @@ def create_transfer_tool(
     room: Any = None,
     call_id: str = "",
     safety_monitor: Any = None,
+    lk_api: Any = None,
+    outbound_trunk_id: str | None = None,
+    warm_transfer_timeout_seconds: float = 25.0,
+    confirm_human_callback: Any = None,
 ) -> FunctionTool:
     """Create a LiveKit function tool that executes warm/cold transfer to a human specialist with whisper briefing."""
 
@@ -91,12 +122,8 @@ def create_transfer_tool(
         ] = None,
     ) -> str:
         """Call this function when the customer explicitly asks to speak to a person/technician, or an emergency demands human escalation."""
-        target_number = resolve_escalation_target(config, reason=reason, priority=priority)
-
-        # Pause safety monitor silence prompts so caller is not badgered during hold
-        if safety_monitor:
-            safety_monitor.call_transferred = True
-            safety_monitor.set_agent_busy(True)
+        targets = resolve_escalation_targets(config, reason=reason, priority=priority)
+        target_number = targets[0] if targets else ""
 
         # Fallback to message taking if no transfer number configured
         if not target_number:
@@ -109,6 +136,11 @@ def create_transfer_tool(
                 f"Our direct transfer line is currently not available, but I will record your details as high priority "
                 f"for an immediate callback from our {config.business} specialist. May I please confirm your name and callback number?"
             )
+
+        # Pause safety monitor silence prompts so caller is not badgered during hold
+        if safety_monitor:
+            safety_monitor.call_transferred = True
+            safety_monitor.set_agent_busy(True)
 
         # Parse structured emergency details
         parsed_emergency: dict[str, Any] = {}
@@ -159,8 +191,6 @@ def create_transfer_tool(
 
         # 2. Audit transfer event and trigger SMS dispatch to control plane
         if config.call_token:
-            import asyncio
-
             await asyncio.to_thread(
                 default_api_client.record_call_transfer,
                 call_id=call_id or "call",
@@ -176,12 +206,101 @@ def create_transfer_tool(
                 emergency_details=parsed_emergency,
             )
 
-        # 3. SIP Transfer / Participant referral if supported by carrier
+        # 3. Warm transfer failover cascade with switched-off voicemail guard (SRS 5.3)
+        trunk_id = outbound_trunk_id or os.getenv(
+            "LIVEKIT_SIP_OUTBOUND_TRUNK_ID", "ST_outbound_twilio_elastic"
+        )
+        if lk_api and hasattr(lk_api, "sip") and hasattr(lk_api.sip, "create_sip_participant"):
+            import livekit.api as lk_models
+
+            room_name = getattr(room, "name", None) or call_id or "transfer-room"
+            caller_id_num = (
+                getattr(config, "location_phone", None)
+                or (config.numbers[0] if getattr(config, "numbers", None) else "")
+                or ""
+            )
+            per_hop_timeout = (
+                warm_transfer_timeout_seconds / len(targets)
+                if len(targets) > 1
+                else warm_transfer_timeout_seconds
+            )
+
+            for hop_target in targets:
+                try:
+                    await asyncio.wait_for(
+                        lk_api.sip.create_sip_participant(
+                            lk_models.CreateSIPParticipantRequest(
+                                sip_trunk_id=trunk_id,
+                                sip_call_to=hop_target,
+                                sip_number=caller_id_num,
+                                room_name=room_name,
+                                participant_identity=f"staff-{hop_target}",
+                                wait_until_answered=True,
+                            )
+                        ),
+                        timeout=per_hop_timeout,
+                    )
+                    if livekit_session and hasattr(livekit_session, "say"):
+                        try:
+                            whisper_prompt = (
+                                f"{effective_whisper} Press 1 or say accept to connect."
+                                if confirm_human_callback is not None
+                                else effective_whisper
+                            )
+                            await livekit_session.say(whisper_prompt, allow_interruptions=False)
+                        except Exception as say_err:
+                            logger.debug("Whisper briefing speech notice: %s", say_err)
+
+                    if confirm_human_callback is not None:
+                        confirmed = confirm_human_callback(hop_target)
+                        if asyncio.iscoroutine(confirmed):
+                            confirmed = await confirmed
+                        if not confirmed:
+                            logger.warning(
+                                "Transfer leg to %s hit voicemail / unconfirmed; failing over.",
+                                redact_phone(hop_target),
+                            )
+                            continue
+
+                    return (
+                        f"Warm transfer connected to on-call specialist at {hop_target} (priority={priority}). "
+                        f"Whisper briefing delivered: '{effective_whisper}'. "
+                        f"The line is now bridged. Stay silent while they speak."
+                    )
+                except TimeoutError:
+                    logger.warning(
+                        "Warm transfer to %s timed out after %.1fs; trying next fallback.",
+                        redact_phone(hop_target),
+                        per_hop_timeout,
+                    )
+                except Exception as warm_err:
+                    logger.warning(
+                        "Warm transfer leg to %s failed (%s); trying next fallback.",
+                        redact_phone(hop_target),
+                        warm_err,
+                    )
+
+            if safety_monitor:
+                safety_monitor.call_transferred = False
+                safety_monitor.set_agent_busy(False)
+            return (
+                f"Our team member did not answer within {int(warm_transfer_timeout_seconds)} seconds. "
+                f"I'm back on the line—let me take your name, callback number, and details so we can call you right back."
+            )
+
+        # 4. Cold SIP Transfer / Participant referral if supported by carrier
         if room and hasattr(room, "transfer_sip_participant"):
             try:
                 await room.transfer_sip_participant(transfer_to=target_number)
             except Exception as e:
                 logger.warning("Carrier SIP REFER transfer warning: %s", e)
+                if safety_monitor:
+                    safety_monitor.call_transferred = False
+                    safety_monitor.set_agent_busy(False)
+                return (
+                    f"I wasn't able to complete the direct transfer to {config.business}. "
+                    f"Let me take your name and best callback number so our team can reach right back out."
+                )
 
         return (
             f"Transfer initiated to on-call specialist at {target_number} (priority={priority}). "

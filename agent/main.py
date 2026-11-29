@@ -30,7 +30,11 @@ from livekit.plugins import silero
 from agent.config import get_agent_settings, load_business_config, resolve_tenant
 from agent.config_client import default_api_client
 from agent.post_call import dispatch_post_call_notification
-from agent.prompts import build_outbound_system_prompt, build_system_prompt
+from agent.prompts import (
+    build_outbound_greeting,
+    build_outbound_system_prompt,
+    build_system_prompt,
+)
 from agent.records import CallRecord, FileCallStore, TranscriptEntry, sync_call_record_to_api
 from agent.safety import SafetyMonitor, SystemClock
 from agent.telemetry import LatencyTracker, parse_sip_attributes, redact_phone
@@ -41,7 +45,7 @@ from agent.tools.opt_out import create_opt_out_tool
 from agent.tools.quote_links import create_quote_link_tools
 from agent.tools.territory import create_territory_tools
 from agent.tools.transfer import create_transfer_tool
-from agent.tools.voicemail import create_voicemail_tool
+from agent.tools.voicemail import create_voicemail_tool, is_voicemail_transcript
 
 # Load local environment overrides first, then default environment file
 load_dotenv(".env.local")
@@ -208,6 +212,10 @@ async def entrypoint(ctx: JobContext) -> None:
     call_outcome: str = "abandoned"  # Default if closed before resolution
     call_record_written = False
     turn_sync_queue: asyncio.Queue[tuple[str, str, str, str] | None] | None = None
+    is_outbound: bool = False
+    vm_tool: Any = None
+    is_overflow_intake: bool = False
+    overflow_promoted: bool = False
 
     await ctx.connect()
 
@@ -280,6 +288,14 @@ async def entrypoint(ctx: JobContext) -> None:
         except Exception:
             pass
         return
+
+    if start_handshake and start_handshake.get("overload_action") == "intake_and_wait":
+        is_overflow_intake = True
+        logger.info(
+            "Call %s entered 1-2 minute overflow intake mode for tenant '%s'",
+            room_name,
+            config.tenant_id,
+        )
 
     if start_handshake and start_handshake.get("call_token"):
         config.call_token = start_handshake["call_token"]
@@ -646,6 +662,18 @@ async def entrypoint(ctx: JobContext) -> None:
             if "spam" in low or "robocall" in low:
                 recorded_tags.add("spam")
 
+            # Deterministic AMD fallback on early outbound turns
+            if (
+                is_outbound
+                and vm_tool is not None
+                and item.role == "user"
+                and len(transcript_log) <= 4
+                and is_voicemail_transcript(text_str)
+                and call_outcome != "voicemail_left"
+            ):
+                logger.info("Deterministic AMD matched voicemail greeting in room %s", room_name)
+                asyncio.create_task(vm_tool(detected_reason="answering_machine_greeting"))
+
     @ctx.room.on("participant_connected")
     def on_participant_connected(participant: rtc.RemoteParticipant) -> None:
         """Log incoming participant details with phone numbers redacted and resolve tenant."""
@@ -711,6 +739,9 @@ async def entrypoint(ctx: JobContext) -> None:
                         "Failed to inject supervisor whisper into chat context: %s", ctx_err
                     )
 
+    overflow_task: asyncio.Task[None] | None = None
+    call_ended = False
+
     @ctx.room.on("participant_disconnected")
     def on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:
         """Trigger immediate session disconnect when caller hangs up."""
@@ -725,6 +756,10 @@ async def entrypoint(ctx: JobContext) -> None:
             and getattr(p, "identity", "") != caller_identity
         ]
         if not remaining_callers:
+            nonlocal call_ended
+            call_ended = True
+            if overflow_task is not None and not overflow_task.done():
+                overflow_task.cancel()
             logger.info(
                 "All remote callers left room %s. Disconnecting session cleanly.", room_name
             )
@@ -732,7 +767,10 @@ async def entrypoint(ctx: JobContext) -> None:
 
     def write_shutdown_call_record(close_reason: str = "") -> None:
         """Persist final CallRecord to data/calls/<tenant_id>/ upon any session termination."""
-        nonlocal call_record_written, call_outcome
+        nonlocal call_record_written, call_outcome, call_ended
+        call_ended = True
+        if overflow_task is not None and not overflow_task.done():
+            overflow_task.cancel()
         if call_record_written:
             return
         call_record_written = True
@@ -834,21 +872,39 @@ async def entrypoint(ctx: JobContext) -> None:
 
     is_outbound = (
         room_name.startswith("out-")
+        or room_name.startswith("test-")
         or outbound_meta.get("direction") == "outbound"
-        or outbound_meta.get("purpose") == "call_triage"
+        or outbound_meta.get("purpose")
+        in (
+            "call_triage",
+            "speed_to_lead",
+            "appointment_reminder",
+            "callback_scheduled",
+            "reactivation",
+            "portal_test_call",
+        )
     )
+
+    outbound_lead_name = str(
+        outbound_meta.get("caller_name")
+        or outbound_meta.get("lead_name")
+        or outbound_meta.get("recipient_name")
+        or "there"
+    )
+    outbound_service = str(outbound_meta.get("service_requested") or "your requested service")
+    outbound_source = str(outbound_meta.get("source") or "online inquiry")
+    outbound_purpose = str(outbound_meta.get("purpose") or "speed_to_lead")
+    outbound_appt_time = str(outbound_meta.get("appointment_time") or "")
 
     if is_outbound:
         prompt = build_outbound_system_prompt(
             config,
-            lead_name=str(
-                outbound_meta.get("caller_name") or outbound_meta.get("lead_name") or "there"
-            ),
-            service_requested=str(
-                outbound_meta.get("service_requested") or "your requested service"
-            ),
-            source=str(outbound_meta.get("source") or "online inquiry"),
+            lead_name=outbound_lead_name,
+            service_requested=outbound_service,
+            source=outbound_source,
             caller_phone=sip_info["caller_number"],
+            purpose=outbound_purpose,
+            appointment_time=outbound_appt_time,
         )
     else:
         caller_ctx: dict[str, Any] = {}
@@ -863,6 +919,16 @@ async def entrypoint(ctx: JobContext) -> None:
             caller_phone=sip_info["caller_number"],
             caller_context=caller_ctx,
         )
+        if is_overflow_intake:
+            overflow_preface = (
+                "=== OVERFLOW INTAKE MODE (1-2 MINUTE WAIT) ===\n"
+                "All primary lines are currently busy. While waiting up to 2 minutes for a line to open:\n"
+                "1. Collect the caller's full name, best callback phone number, service issue, and preferred date/time.\n"
+                "2. Keep responses warm and concise; never leave the caller in silence.\n"
+                "3. As soon as a line opens, you will be notified—immediately use the details and date you already collected to book or assist without asking again.\n"
+                "==============================================\n\n"
+            )
+            prompt = overflow_preface + prompt
 
     @function_tool(
         description="Mandatory tool to cleanly disconnect and terminate the phone call when conversation is finished, caller says goodbye, or caller says that is all they need."
@@ -933,12 +999,61 @@ async def entrypoint(ctx: JobContext) -> None:
 
     # Attach human transfer tool if configured or enabled
     if bool(config.transfer_number) or ("transfer" in config.tools_enabled):
+        lk_api_client: Any = None
+        lk_url = os.getenv("LIVEKIT_URL", "").strip()
+        lk_key = os.getenv("LIVEKIT_API_KEY", "").strip()
+        lk_secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
+        if lk_url and lk_key and lk_secret:
+            try:
+                from livekit import api as lk_api_mod
+
+                lk_api_client = lk_api_mod.LiveKitAPI(
+                    url=lk_url, api_key=lk_key, api_secret=lk_secret
+                )
+            except Exception as lk_err:
+                logger.debug("LiveKitAPI client init skipped for transfer: %s", lk_err)
+
+        async def _confirm_human_dtmf_or_speech(target_num: str) -> bool:
+            """Guard against switched-off carrier voicemail by waiting up to 8s for DTMF 1 or 'accept'."""
+            confirmed_event = asyncio.Event()
+
+            def _on_dtmf(digit: Any, participant: Any = None, *args: Any) -> None:
+                val = str(getattr(digit, "digit", digit) or "")
+                if val.strip() == "1":
+                    confirmed_event.set()
+
+            def _on_conv(ev: ConversationItemAddedEvent) -> None:
+                it = getattr(ev, "item", None)
+                if isinstance(it, ChatMessage) and it.role == "user":
+                    txt = (it.text_content or "").lower()
+                    if any(w in txt for w in ("accept", "yes", "connected", "go ahead")):
+                        confirmed_event.set()
+
+            ctx.room.on("sip_dtmf_received", _on_dtmf)
+            session.on("conversation_item_added", _on_conv)
+            try:
+                await asyncio.wait_for(confirmed_event.wait(), timeout=8.0)
+                return True
+            except TimeoutError:
+                return False
+            finally:
+                try:
+                    ctx.room.off("sip_dtmf_received", _on_dtmf)
+                    session.off("conversation_item_added", _on_conv)
+                except Exception:
+                    pass
+
         transfer_tool = create_transfer_tool(
             config=config,
             livekit_session=session,
             room=ctx.room,
             call_id=sip_info.get("call_id") or room_name,
             safety_monitor=safety_monitor,
+            lk_api=lk_api_client,
+            outbound_trunk_id=os.getenv(
+                "LIVEKIT_SIP_OUTBOUND_TRUNK_ID", "ST_outbound_twilio_elastic"
+            ),
+            confirm_human_callback=_confirm_human_dtmf_or_speech if lk_api_client else None,
         )
         active_tools.append(transfer_tool)
 
@@ -953,12 +1068,8 @@ async def entrypoint(ctx: JobContext) -> None:
             config=config,
             livekit_session=session,
             room=ctx.room,
-            lead_name=str(
-                outbound_meta.get("caller_name") or outbound_meta.get("lead_name") or "there"
-            ),
-            service_requested=str(
-                outbound_meta.get("service_requested") or "your requested service"
-            ),
+            lead_name=outbound_lead_name,
+            service_requested=outbound_service,
             on_voicemail_dropped=_set_voicemail_outcome,
         )
         active_tools.append(vm_tool)
@@ -985,7 +1096,71 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await session.start(**start_kwargs)
 
-    greeting_text = config.greeting
+    if is_overflow_intake and config.call_token:
+
+        async def _overflow_promote_loop() -> None:
+            nonlocal overflow_promoted, call_outcome
+            canonical_id = sip_info.get("call_id") or room_name or "call"
+            deadline = time.monotonic() + 120.0
+            while time.monotonic() < deadline and not overflow_promoted and not call_ended:
+                await asyncio.sleep(5.0)
+                if call_ended:
+                    return
+                try:
+                    res = await asyncio.to_thread(
+                        default_api_client.promote_overflow_call,
+                        canonical_id,
+                        config.call_token or "",
+                    )
+                    if res.get("promoted"):
+                        overflow_promoted = True
+                        call_outcome = "in_progress"
+                        try:
+                            await agent.update_instructions(
+                                prompt + "\n\n[LINE OPENED]: A primary line just opened! "
+                                "Immediately greet the transition and proceed using the caller's "
+                                "already-collected details and preferred date/time without re-asking."
+                            )
+                        except Exception as upd_err:
+                            logger.debug("Overflow instruction update notice: %s", upd_err)
+                        return
+                except Exception as prom_err:
+                    logger.debug("Overflow promote poll notice: %s", prom_err)
+
+            if not overflow_promoted:
+                call_outcome = "busy"
+                recorded_tags.add("busy_spike")
+                recorded_tags.add("needs_callback")
+                try:
+                    await session.say(
+                        f"All lines for {config.business} are still occupied, "
+                        "but I have saved your details and preferred date for an immediate callback. Goodbye!",
+                        allow_interruptions=False,
+                    )
+                except Exception:
+                    pass
+                try:
+                    await ctx.room.disconnect()
+                except Exception:
+                    pass
+
+        overflow_task = asyncio.create_task(_overflow_promote_loop())
+
+    greeting_text = (
+        build_outbound_greeting(
+            config,
+            lead_name=outbound_lead_name,
+            purpose=outbound_purpose,
+            service_requested=outbound_service,
+            appointment_time=outbound_appt_time,
+        )
+        if is_outbound
+        else (
+            str(start_handshake.get("message"))
+            if is_overflow_intake and start_handshake and start_handshake.get("message")
+            else config.greeting
+        )
+    )
     if config.recording_disclosure:
         if "recorded" not in greeting_text.lower():
             disclosure_text = "This call may be recorded for quality assurance."

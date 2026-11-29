@@ -48,11 +48,12 @@ class MicrosoftOutlookProvider:
     def _ensure_access_token(self) -> str:
         """Refresh Microsoft OAuth token if missing or expired."""
         now = datetime.now(UTC)
-        if (
-            self.access_token
-            and self.token_expiry
-            and self.token_expiry > (now + timedelta(seconds=60))
-        ):
+        expiry = (
+            self.token_expiry
+            if (self.token_expiry is None or self.token_expiry.tzinfo is not None)
+            else self.token_expiry.replace(tzinfo=UTC)
+        )
+        if self.access_token and expiry and expiry > (now + timedelta(seconds=60)):
             return self.access_token
 
         if not self.refresh_token:
@@ -80,6 +81,13 @@ class MicrosoftOutlookProvider:
                 self.token_expiry = now + timedelta(seconds=expires_in)
                 return self.access_token
         except Exception as e:
+            is_prod = getattr(settings, "ENVIRONMENT", "development").lower() in (
+                "prod",
+                "production",
+            )
+            if is_prod:
+                logger.error("Microsoft token refresh failed in production: %s", e)
+                raise RuntimeError(f"Microsoft OAuth token refresh failed: {e}") from e
             logger.warning("Microsoft token refresh failed (using fallback/cached token): %s", e)
             if self.access_token:
                 return self.access_token

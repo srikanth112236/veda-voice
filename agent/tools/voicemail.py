@@ -15,6 +15,29 @@ from agent.config import TenantConfig
 
 logger = logging.getLogger("receptionist.tools.voicemail")
 
+_VOICEMAIL_PHRASES = (
+    "leave a message",
+    "leave your message",
+    "at the tone",
+    "after the tone",
+    "after the beep",
+    "record your message",
+    "reached the voicemail",
+    "voicemail box",
+    "voice mail",
+    "person you are trying to reach",
+    "is not available",
+    "mailbox is full",
+)
+
+
+def is_voicemail_transcript(text: str) -> bool:
+    """Detect common carrier/answering-machine greetings in early outbound user transcripts."""
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    return any(phrase in low for phrase in _VOICEMAIL_PHRASES)
+
 
 def create_voicemail_tool(
     config: TenantConfig,

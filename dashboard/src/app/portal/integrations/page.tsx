@@ -49,30 +49,26 @@ import {
   Lock,
 } from "lucide-react";
 import { PaginationBar } from "@/components/ui/pagination";
+import {
+  SyncHealthBar,
+  type OutboxDashboardData,
+  type OutboxJobSummary,
+} from "@/components/integrations/SyncHealthBar";
+
+type IntegrationTab = "all" | "calendars" | "crm" | "leads" | "webhooks";
 
 export default function IntegrationsPage() {
   const { user } = useAuth();
   const tenantId = user?.tenant_id || "your-tenant-id";
 
-  const [activeTab, setActiveTab] = useState<"all" | "calendars" | "crm" | "leads" | "webhooks">("all");
+  const [activeTab, setActiveTab] = useState<IntegrationTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
   const [integrations, setIntegrations] = useState<CRMIntegrationItem[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookSubscriptionItem[]>([]);
   const [calendarStatus, setCalendarStatus] = useState<CalendarIntegrationStatus | null>(null);
   const [calendlyConfig, setCalendlyConfig] = useState<CalendlyConfigResponse | null>(null);
-  const [outboxData, setOutboxData] = useState<{
-    counts: { queued: number; in_progress: number; done: number; failed: number; dead: number };
-    recent_jobs: Array<{
-      id: string;
-      entity: string;
-      op: string;
-      status: string;
-      attempt: number;
-      last_error: string | null;
-      created_at: string;
-    }>;
-  } | null>(null);
+  const [outboxData, setOutboxData] = useState<OutboxDashboardData | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [connectingOAuth, setConnectingOAuth] = useState(false);
@@ -98,7 +94,7 @@ export default function IntegrationsPage() {
   const [syncCalls, setSyncCalls] = useState(true);
 
   // Outbox job inspection modal
-  const [selectedOutboxJob, setSelectedOutboxJob] = useState<any | null>(null);
+  const [selectedOutboxJob, setSelectedOutboxJob] = useState<OutboxJobSummary | null>(null);
   const [outboxPage, setOutboxPage] = useState(1);
   const [outboxPageSize, setOutboxPageSize] = useState(5);
 
@@ -139,8 +135,9 @@ export default function IntegrationsPage() {
       if (outboxRes) setOutboxData(outboxRes);
       if (calStatus) setCalendarStatus(calStatus);
       if (calConfig) setCalendlyConfig(calConfig);
-    } catch (err: any) {
-      console.error("Failed to load integrations:", err);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to load integrations.";
+      setNotification(`Unable to load some integration data: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -549,23 +546,35 @@ export default function IntegrationsPage() {
         </div>
       </div>
 
+      <SyncHealthBar
+        connectedCount={integrations.filter((i) => i.status === "connected").length}
+        needsReauthCount={integrations.filter((i) => i.status === "needs_reauth").length}
+        outboxData={outboxData}
+        processingOutbox={processingOutbox}
+        retryingDead={retryingDead}
+        onProcessOutbox={handleProcessOutbox}
+        onRetryDead={handleRetryDeadLetters}
+      />
+
       {/* 5-Tab Navigation Suite & Search Filter */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-zinc-100 rounded-2xl border border-[var(--border-hairline)] overflow-x-auto">
-          {[
-            { id: "all", label: "All Integrations", icon: Share2 },
-            { id: "calendars", label: "Calendars & Scheduling", icon: Calendar },
-            { id: "crm", label: "CRMs & Field Services", icon: Wrench },
-            { id: "leads", label: "Lead Capture & Sheets", icon: FileSpreadsheet },
-            { id: "webhooks", label: "Webhooks & Outbox", icon: Layers },
-          ].map((tab) => {
+          {(
+            [
+              { id: "all", label: "All Integrations", icon: Share2 },
+              { id: "calendars", label: "Calendars & Scheduling", icon: Calendar },
+              { id: "crm", label: "CRMs & Field Services", icon: Wrench },
+              { id: "leads", label: "Lead Capture & Sheets", icon: FileSpreadsheet },
+              { id: "webhooks", label: "Webhooks & Outbox", icon: Layers },
+            ] as const
+          ).map((tab) => {
             const Icon = tab.icon;
             const isSelected = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id as any)}
+                onClick={() => setActiveTab(tab.id)}
                 className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all shrink-0 ${
                   isSelected
                     ? "bg-[var(--surface-panel)] text-zinc-900 shadow-xs border border-[var(--border-hairline)] font-bold"
