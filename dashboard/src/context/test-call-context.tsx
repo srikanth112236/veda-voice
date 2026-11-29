@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Room, RoomEvent, Track, RemoteTrack, Participant } from "livekit-client";
 import { api, TestCallSessionResponse } from "@/lib/api";
+import { useAuth } from "@/context/auth-context";
 import {
   PhoneCall,
   PhoneOff,
@@ -61,6 +62,7 @@ export function useTestCall() {
 }
 
 export function TestCallProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
   const [session, setSession] = useState<TestCallSessionResponse | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isCallActive, setIsCallActive] = useState(false);
@@ -339,7 +341,7 @@ export function TestCallProvider({ children }: { children: React.ReactNode }) {
                   </div>
                   <div>
                     <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                      <span>Apex Plumbing AI Receptionist</span>
+                      <span>{user?.tenant_name ? `${user.tenant_name} AI Receptionist` : "AI Receptionist"}</span>
                       {activeSpeaker === "agent" && (
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-600 text-white font-mono font-bold animate-pulse">
                           Speaking
@@ -352,7 +354,7 @@ export function TestCallProvider({ children }: { children: React.ReactNode }) {
                       )}
                     </div>
                     <div className="text-[11px] text-slate-600 mt-0.5">
-                      Try asking: <span className="text-emerald-800 font-bold">&ldquo;Hi, my water heater is leaking into my basement.&rdquo;</span>
+                      Try asking: <span className="text-emerald-800 font-bold">&ldquo;Hi, I&apos;d like to check your availability and book an appointment.&rdquo;</span>
                     </div>
                   </div>
                 </div>

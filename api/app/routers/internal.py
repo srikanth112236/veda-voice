@@ -117,6 +117,7 @@ class CallStartRequest(BaseModel):
     call_id: str
     direction: str = "inbound"  # "inbound" | "outbound"
     allow_overflow: bool = False
+    tenant_id: str | None = None
 
 
 class CallTurnRequest(BaseModel):
@@ -645,21 +646,28 @@ async def record_call_turn(
 )
 def start_call(payload: CallStartRequest, db: Session = Depends(get_db)) -> Any:
     """Evaluate capacity, check concurrency caps, and register active call session."""
-    clean_number = payload.dialed_number.strip()
-    phone = db.scalar(
-        select(PhoneNumber).where(PhoneNumber.e164 == clean_number, PhoneNumber.status == "active")
-    )
-    if phone and phone.tenant:
-        tenant = phone.tenant
-    else:
-        fallback_tenant = db.scalar(
-            select(Tenant).where(Tenant.status == "active").order_by(Tenant.created_at.asc())
-        )
-        if not fallback_tenant:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="No active tenant found"
+    tenant: Tenant | None = None
+    if payload.tenant_id:
+        tenant = db.scalar(select(Tenant).where(Tenant.id == payload.tenant_id))
+
+    if tenant is None:
+        clean_number = payload.dialed_number.strip()
+        phone = db.scalar(
+            select(PhoneNumber).where(
+                PhoneNumber.e164 == clean_number, PhoneNumber.status == "active"
             )
-        tenant = fallback_tenant
+        )
+        if phone and phone.tenant:
+            tenant = phone.tenant
+        else:
+            fallback_tenant = db.scalar(
+                select(Tenant).where(Tenant.status == "active").order_by(Tenant.created_at.asc())
+            )
+            if not fallback_tenant:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="No active tenant found"
+                )
+            tenant = fallback_tenant
 
     if tenant.status != "active":
         return CallStartResponse(

@@ -341,3 +341,48 @@ def test_overflow_cap_rejects_sixth_overflow_call() -> None:
             for c in db.query(Call).filter_by(tenant_id=tenant_id).all():
                 c.outcome = "completed"
             db.commit()
+
+
+def test_start_call_with_explicit_tenant_id_uses_own_greeting() -> None:
+    suffix = uuid.uuid4().hex[:6]
+    with SessionLocal() as db:
+        tenant = Tenant(
+            name=f"Elite Solar {suffix}",
+            status="active",
+        )
+        db.add(tenant)
+        db.flush()
+        db.add(
+            AgentProfile(
+                tenant_id=tenant.id,
+                agent_name="receptionist",
+                greeting=f"Thanks for calling Elite Solar {suffix}. How can we power your home today?",
+            )
+        )
+        db.commit()
+        tenant_id = tenant.id
+
+    cid = f"in-portal-{suffix}"
+    try:
+        resp = client.post(
+            "/api/v1/internal/calls/start",
+            headers={"X-Internal-Secret": settings.INTERNAL_SIGNING_KEY},
+            json={
+                "dialed_number": "+18005550199",
+                "caller_number": "WebRTC Browser Caller",
+                "call_id": cid,
+                "direction": "inbound",
+                "tenant_id": tenant_id,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["allow"] is True
+        assert data["tenant_id"] == tenant_id
+        assert data["config"]["business_name"] == f"Elite Solar {suffix}"
+        assert f"Elite Solar {suffix}" in data["config"]["greeting"]
+    finally:
+        with SessionLocal() as db:
+            for c in db.query(Call).filter_by(tenant_id=tenant_id).all():
+                c.outcome = "completed"
+            db.commit()

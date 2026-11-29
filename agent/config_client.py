@@ -307,6 +307,7 @@ class InternalApiClient:
         call_id: str,
         direction: str = "inbound",
         allow_overflow: bool | None = None,
+        tenant_id: str | None = None,
     ) -> dict[str, Any]:
         """Perform call-start capacity, quota, and authentication handshake over HTTP."""
         use_overflow = (direction == "inbound") if allow_overflow is None else allow_overflow
@@ -324,6 +325,7 @@ class InternalApiClient:
                         call_id=call_id,
                         direction=direction,
                         allow_overflow=use_overflow,
+                        tenant_id=tenant_id,
                     )
                     resp_obj = start_call(req_obj, db=db)
                     return cast(dict[str, Any], resp_obj.model_dump())
@@ -331,13 +333,15 @@ class InternalApiClient:
                 logger.error("In-process start_call test resolution failed: %s", inner_e)
 
         endpoint = f"{self.base_url}/api/v1/internal/calls/start"
-        payload = {
+        payload: dict[str, Any] = {
             "dialed_number": dialed_number,
             "caller_number": caller_number,
             "call_id": call_id,
             "direction": direction,
             "allow_overflow": use_overflow,
         }
+        if tenant_id:
+            payload["tenant_id"] = tenant_id
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             endpoint, data=body, headers=self._get_headers(), method="POST"

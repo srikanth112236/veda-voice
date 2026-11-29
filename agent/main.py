@@ -226,21 +226,39 @@ async def entrypoint(ctx: JobContext) -> None:
         sip_info = parse_sip_attributes(attrs)
         break
 
-    # Resolve tenant config from dialed number or participant attributes
+    # Parse job dispatch metadata early (used by WebRTC test calls and outbound dialer)
+    job_meta: dict[str, Any] = {}
+    raw_job_meta = getattr(ctx.job, "metadata", "") or ""
+    if raw_job_meta:
+        try:
+            parsed_job_meta = json.loads(raw_job_meta)
+            if isinstance(parsed_job_meta, dict):
+                job_meta = parsed_job_meta
+        except Exception:
+            pass
+
+    # Resolve tenant config from explicit tenant_id, dialed number, or participant attributes
     dialed_number = (
         sip_info["dialed_number"]
         or (attrs.get("dialed_number") if isinstance(attrs, dict) else "")
         or (attrs.get("phone_number") if isinstance(attrs, dict) else "")
+        or str(job_meta.get("dialed_number") or "")
     )
-    tenant_hint = attrs.get("tenant_id") if isinstance(attrs, dict) else ""
+    tenant_hint = (attrs.get("tenant_id") if isinstance(attrs, dict) else "") or str(
+        job_meta.get("tenant_id") or ""
+    )
 
-    if dialed_number:
-        config = await asyncio.to_thread(resolve_tenant, dialed_number)
-    elif tenant_hint:
+    if tenant_hint:
         try:
             config = await asyncio.to_thread(load_business_config, tenant_hint)
         except Exception:
-            config = await asyncio.to_thread(load_business_config, "default")
+            config = (
+                await asyncio.to_thread(resolve_tenant, dialed_number)
+                if dialed_number
+                else await asyncio.to_thread(load_business_config, "default")
+            )
+    elif dialed_number:
+        config = await asyncio.to_thread(resolve_tenant, dialed_number)
     else:
         logger.info(
             "Direct session without dialed number; defaulting to active business config (Apex Plumbing)"
@@ -262,6 +280,7 @@ async def entrypoint(ctx: JobContext) -> None:
         dialed_number=dialed_number or (config.numbers[0] if config.numbers else ""),
         caller_number=sip_info.get("caller_number", ""),
         call_id=room_name or sip_info.get("call_id") or "call",
+        tenant_id=tenant_hint or None,
     )
     if start_handshake and start_handshake.get("allow") is False:
         rejection_msg = (
@@ -302,6 +321,17 @@ async def entrypoint(ctx: JobContext) -> None:
     if start_handshake and start_handshake.get("config"):
         raw_cfg = start_handshake["config"]
         if isinstance(raw_cfg, dict):
+            if raw_cfg.get("tenant_id"):
+                config.tenant_id = str(raw_cfg["tenant_id"])
+                message_collector.tenant_id = config.tenant_id
+            if raw_cfg.get("business_name"):
+                config.business = str(raw_cfg["business_name"])
+            if raw_cfg.get("greeting"):
+                config.greeting = str(raw_cfg["greeting"])
+            if raw_cfg.get("timezone"):
+                config.timezone = str(raw_cfg["timezone"])
+            if raw_cfg.get("hours"):
+                config.hours = str(raw_cfg["hours"])
             if "max_call_duration_seconds" in raw_cfg:
                 config.max_call_duration_seconds = raw_cfg["max_call_duration_seconds"]
             if raw_cfg.get("location_id"):
