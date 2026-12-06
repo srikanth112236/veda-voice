@@ -308,6 +308,102 @@ class ResendEmailDispatcher:
             return False
 
 
+class SmtpEmailDispatcher:
+    """Delivers email notifications via standard SMTP (STARTTLS / SSL)."""
+
+    def __init__(
+        self,
+        host: str | None = None,
+        port: int | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        from_email: str | None = None,
+    ) -> None:
+        import os
+
+        self.host = (
+            host if host is not None else (os.getenv("SMTP_HOST") or settings.SMTP_HOST)
+        ).strip()
+        self.port = int(
+            port if port is not None else (os.getenv("SMTP_PORT") or settings.SMTP_PORT or 587)
+        )
+        self.username = (
+            username if username is not None else (os.getenv("SMTP_USER") or settings.SMTP_USER)
+        ).strip()
+        self.password = (
+            password
+            if password is not None
+            else (os.getenv("SMTP_PASSWORD") or settings.SMTP_PASSWORD)
+        )
+        self.from_email = (
+            (
+                from_email
+                if from_email is not None
+                else (os.getenv("SMTP_FROM") or settings.SMTP_FROM)
+            ).strip()
+            or self.username
+            or settings.RESEND_FROM_EMAIL
+        )
+
+    def send(
+        self,
+        to_email: str,
+        subject: str,
+        text: str,
+        html: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        if (
+            not self.host
+            or not self.username
+            or (not self.password and self.host not in {"localhost", "127.0.0.1"})
+        ):
+            return ResendEmailDispatcher().send(to_email, subject, text, html, attachments)
+
+        import smtplib
+        from email.message import EmailMessage
+
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = f"VedaVoice <{self.from_email}>"
+        msg["To"] = to_email
+        msg.set_content(text or "")
+        if html:
+            msg.add_alternative(html, subtype="html")
+
+        try:
+            if self.port == 465:
+                with smtplib.SMTP_SSL(self.host, self.port, timeout=10.0) as server:
+                    if self.password:
+                        server.login(self.username, self.password)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(self.host, self.port, timeout=10.0) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    if self.password:
+                        server.login(self.username, self.password)
+                    server.send_message(msg)
+            logger.info("Delivered email via SMTP to %s", to_email)
+            return True
+        except Exception as e:
+            logger.error("Failed to send email via SMTP: %s", e)
+            return False
+
+
+def get_default_email_dispatcher() -> EmailDispatcher:
+    """Select SMTP when configured, otherwise Resend (with console fallback)."""
+    import os
+
+    smtp_host = (os.getenv("SMTP_HOST") or settings.SMTP_HOST).strip()
+    smtp_user = (os.getenv("SMTP_USER") or settings.SMTP_USER).strip()
+    smtp_password = os.getenv("SMTP_PASSWORD") or settings.SMTP_PASSWORD
+    if smtp_host and smtp_user and (smtp_password or smtp_host in {"localhost", "127.0.0.1"}):
+        return SmtpEmailDispatcher()
+    return ResendEmailDispatcher()
+
+
 class SmsDispatcher(Protocol):
     """Interface for delivering SMS notifications."""
 
@@ -559,7 +655,7 @@ def dispatch_call_notifications(
         notify_all = getattr(profile, "notify_on_all_calls", True) if profile else True
         notify_sms_emerg = getattr(profile, "notify_sms_on_emergency", True) if profile else True
 
-        email_worker = email_dispatcher or ResendEmailDispatcher()
+        email_worker = email_dispatcher or get_default_email_dispatcher()
         sms_worker = sms_dispatcher or TelnyxSmsDispatcher()
 
         email_sent = False
@@ -821,7 +917,7 @@ def dispatch_booking_notifications(
             notes=booking.notes,
         )
 
-        email_worker = email_dispatcher or ResendEmailDispatcher()
+        email_worker = email_dispatcher or get_default_email_dispatcher()
         sms_worker = sms_dispatcher or TelnyxSmsDispatcher()
 
         customer_email_sent = False

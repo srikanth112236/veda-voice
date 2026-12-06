@@ -210,3 +210,67 @@ def test_telnyx_inbound_webhook_crm_and_opt_out():
     )
     assert opt_out_res.status_code == 200
     assert opt_out_res.json()["action"] == "opt_out_recorded"
+
+
+def test_outbound_after_hours_holding_sms_uses_telnyx_dispatcher(monkeypatch) -> None:
+    """Verify speed-to-lead after-hours holding SMS dispatches via TelnyxSmsDispatcher."""
+    from datetime import UTC, datetime
+
+    from api.app.db.session import SessionLocal
+    from api.app.models.tenant import PhoneNumber, Tenant
+    from api.app.services import outbound as outbound_svc
+
+    sent_calls: list[dict[str, str | None]] = []
+
+    class _FakeTelnyxSmsDispatcher:
+        def __init__(self, from_number: str | None = None, **kwargs: object) -> None:
+            self.from_number = from_number
+
+        def send(self, to_phone: str, body: str) -> bool:
+            sent_calls.append({"from": self.from_number, "to": to_phone, "body": body})
+            return True
+
+    monkeypatch.setattr(outbound_svc, "TelnyxSmsDispatcher", _FakeTelnyxSmsDispatcher)
+
+    db = SessionLocal()
+    try:
+        tenant_id = f"ten-{uuid.uuid4().hex[:8]}"
+        tenant = Tenant(
+            id=tenant_id,
+            name="Telnyx Holding SMS Plumbing",
+            timezone="America/New_York",
+            hours="Mon-Fri 8am-6pm",
+            status="active",
+        )
+        db.add(tenant)
+        db.flush()
+        did = f"+1512555{uuid.uuid4().int % 10000:04d}"
+        db.add(
+            PhoneNumber(
+                id=f"num-{uuid.uuid4().hex[:8]}",
+                tenant_id=tenant_id,
+                e164=did,
+                provider="telnyx",
+                status="active",
+            )
+        )
+        db.commit()
+
+        # 06:00 UTC is 22:00 PST / 01:00 EST -> outside calling window across US timezones
+        after_hours_dt = datetime(2026, 11, 30, 6, 0, tzinfo=UTC)
+        dispatch, verdict = outbound_svc.trigger_speed_to_lead_outbound(
+            db=db,
+            tenant_id=tenant_id,
+            to_phone="+14155550198",
+            caller_name="Jordan",
+            service_requested="drain cleaning",
+            current_time=after_hours_dt,
+        )
+        assert dispatch.status == "queued_after_hours"
+        assert verdict.reason == "outside_calling_window"
+        assert len(sent_calls) == 1
+        assert sent_calls[0]["from"] == did
+        assert sent_calls[0]["to"] == "+14155550198"
+        assert "8:05 AM" in (sent_calls[0]["body"] or "")
+    finally:
+        db.close()

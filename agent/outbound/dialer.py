@@ -47,8 +47,8 @@ async def trigger_instant_outbound_call(
     on_dial_failure: Callable[[str], Any] | None = None,
 ) -> str:
     """Trigger instant outbound call via LiveKit Agent Dispatch and SIP Participant."""
-    room_name = f"out-{tenant_id[:8]}-{uuid.uuid4().hex[:8]}"
     metadata = lead_metadata or {}
+    room_name = str(metadata.get("call_id") or f"out-{tenant_id[:8]}-{uuid.uuid4().hex[:8]}")
     meta_json = json.dumps(metadata)
 
     # 1. Dispatch Voice Agent Worker to Room

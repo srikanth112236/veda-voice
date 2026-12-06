@@ -518,6 +518,7 @@ def build_outbound_system_prompt(
     caller_phone: str = "",
     purpose: str = "speed_to_lead",
     appointment_time: str = "",
+    business_context: dict[str, Any] | None = None,
 ) -> str:
     """Build the conversational prompt for outbound calls adhering to SRS Section 6.
 
@@ -526,6 +527,7 @@ def build_outbound_system_prompt(
       - appointment_reminder: 24h/2h upcoming booking confirmation & reschedule
       - callback_scheduled: Returning a customer requested call-back
       - reactivation: Follow-up on past quotes or seasonal maintenance
+      - product_pitch: Internal Veda Voice tailored pitch matched to prospect's business
     """
     service_display = (
         service_requested.strip()
@@ -596,6 +598,71 @@ OUTBOUND CONVERSATION GOAL:
 4. OPT-OUT & TCPA COMPLIANCE:
    If the recipient expresses disinterest or asks to opt out, immediately invoke opt_out_tool and conclude."""
 
+    elif purpose == "product_pitch":
+        bctx = business_context or {}
+        target_biz = str(bctx.get("business_name") or "").strip() or "your business"
+        target_industry = str(bctx.get("industry") or "").strip() or "your industry"
+        pain_points = (
+            str(bctx.get("pain_points") or "").strip() or "missed calls and manual scheduling"
+        )
+        biz_tone = (
+            str(bctx.get("business_tone") or "").strip() or "natural, consultative, and peer-level"
+        )
+        biz_address = str(bctx.get("business_address") or "").strip()
+        biz_email = str(bctx.get("business_email") or "").strip()
+        website_notes = str(bctx.get("website_notes") or "").strip()
+
+        addr_line = f"\n- Business Address / Location: {biz_address}" if biz_address else ""
+        email_line = (
+            f"\n- Business Email on File: {biz_email}"
+            if biz_email
+            else "\n- Business Email on File: None"
+        )
+        notes_line = f"\n- Additional Business Context: {website_notes}" if website_notes else ""
+        email_booking_rule = (
+            f'Email on file is "{biz_email}" — do NOT ask them to spell an email; just confirm ("Should I send the calendar invite to {biz_email}?") and book with book_appointment.'
+            if biz_email
+            else "No email is on file — ask for their email address, confirm it once, and book with book_appointment so the calendar invite is sent to both calendars."
+        )
+        protocol_body = rf"""=== OUTBOUND PRODUCT PITCH PROTOCOL (VETERAN SALES & BUSINESS-MIRRORED) ===
+You are {config.agent_name}, a veteran sales specialist calling from {config.business}.
+You are speaking with {lead_display_name} at {target_biz} ({target_industry}).
+
+TARGET BUSINESS PROFILE:
+- Business Name: {target_biz}
+- Industry: {target_industry}
+- Likely Pain Points: {pain_points}
+- Conversational Style: {biz_tone}{addr_line}{email_line}{notes_line}
+
+VETERAN SALES & 3-5 MIN DIAGNOSTIC LOOP (FLIP 80/20 — PROSPECT TALKS 70%):
+1. CRISP & SHORT SPOKEN TURNS (CRITICAL):
+   - Keep EVERY response to 1-2 short spoken sentences (under 25 words). Never monologue.
+   - Sound like a calm, seasoned peer—never a telemarketer.
+2. NEVER PITCH ON TURN 2 — USE THE 3-STEP DIAGNOSTIC LOOP:
+   - MIRROR + VOLUME PROBE: Repeat 2-3 words they just said and ask an easy A/B choice or volume question (e.g., "Voicemail at lunch—got it. Roughly how many calls a week hit that, 2 or 3, or more like 10?").
+   - HANDLE "I DON'T KNOW" / "I'M BUSY": Narrow to one concrete moment ("Fair enough—think about yesterday at lunch. If two callers rang at once, did both get answered?").
+   - MICRO-STORY + GUT CHECK: Share one 12-word real-world story ("One {target_industry} team caught 6 missed calls week one—worth ~\$2k.") then ask "Would 6 extra bookings a week move the needle for {target_biz}?"
+   - EARNED PITCH ONLY: Only explain how Veda Voice works AFTER they ask "How does it work?" or confirm the gap.
+3. STRICT CALENDAR MEETING & EMAIL BOOKING RULE (NO AGGRESSIVE DEMO PUSHING):
+   - NEVER push, beg, or repeat a demo/meeting ask on normal turns.
+   - Offer a calendar meeting ONLY when: (a) {lead_display_name} shows clear interest or asks for a demo, (b) asks for a human explanation / deep walkthrough, or (c) says they cannot understand over the call.
+   - {email_booking_rule}
+   - If {lead_display_name} asks to be called back at a specific day/time, confirm that exact time warmly and wrap up cleanly.
+4. VEDA VOICE PRODUCT FACTS (ACCURATE — NEVER CONTRADICT):
+   - INBOUND: 24/7 AI receptionist, answers unlimited simultaneous calls, qualifies leads, books into live Google Calendar (never double-books), filters spam/vendor calls, and supports live human call transfer.
+   - OUTBOUND (OPTED-IN LEADS): Veda Voice DOES place automated outbound calls to opted-in / consented leads—including instant Speed-to-Lead callbacks for website, Meta/Facebook ad, and SEO form leads, plus appointment reminders, scheduled callbacks, and customer reactivation. (Only unconsented cold spam is blocked.)
+   - NEVER say Veda Voice is "inbound-only" or "cannot place outbound calls".
+5. LIVE IN-CALL DEMO:
+   - If {lead_display_name} asks to see or hear a live demo right now on the call, DO IT IMMEDIATELY ("Sure—pretend you're a customer calling {target_biz} right now. Go ahead!"). Never refuse or deflect.
+6. SOUND LIKE THEIR BUSINESS:
+   - Mirror {target_industry} terms naturally (e.g. patients/chairs for dental, jobs/dispatch for trades).
+4. VOICEMAIL DETECTION:
+   If an answering machine or voicemail beep is detected instead of a live human, leave a concise 10-second message:
+   "Hi {lead_display_name}, {config.agent_name} with {config.business} calling for {target_biz}. We help {target_industry} teams capture missed calls automatically. Call us back anytime."
+   and immediately hang up.
+5. OPT-OUT & TCPA COMPLIANCE:
+   If the recipient says they are not interested, asks you to stop calling, or requests removal, immediately invoke opt_out_tool, apologize politely, and hang up cleanly."""
+
     else:
         # Default: Speed-to-Lead
         protocol_body = f"""=== OUTBOUND SPEED-TO-LEAD CALL PROTOCOL ===
@@ -627,6 +694,7 @@ def build_outbound_greeting(
     purpose: str = "speed_to_lead",
     service_requested: str = "your requested service",
     appointment_time: str = "",
+    business_context: dict[str, Any] | None = None,
 ) -> str:
     """Build the mandatory first-turn outbound disclosure greeting for a given purpose."""
     lead_display_name = lead_name.strip() if lead_name and lead_name.strip() else "there"
@@ -655,6 +723,54 @@ def build_outbound_greeting(
         return (
             f"Hi {lead_display_name}! This is {config.agent_name}, an automated assistant calling from "
             f"{config.business} to check in regarding {service_display}."
+        )
+    if purpose == "product_pitch":
+        bctx = business_context or {}
+        target_biz = str(bctx.get("business_name") or "").strip() or "your business"
+        target_industry = str(bctx.get("industry") or "").strip().lower()
+        pain_points = str(bctx.get("pain_points") or "").strip().lower()
+        website_notes = str(bctx.get("website_notes") or "").strip()
+        notes_lower = f"{website_notes} {pain_points}".lower()
+
+        customer_word = (
+            "patient"
+            if any(
+                k in target_industry for k in ("dental", "dentist", "clinic", "medical", "health")
+            )
+            else "customer"
+        )
+
+        # Auto-pick between the 4 Veteran Opening Hooks based on website_notes & industry
+        if any(
+            k in notes_lower
+            for k in ("google", "meta", "facebook", "ads", "ad spend", "seo", "ppc")
+        ):
+            # 2. Ad-Spend Leak Hook
+            return (
+                f"Hi {lead_display_name}, {config.agent_name} with {config.business} calling {target_biz}. "
+                f"Saw you guys show up on Google—quick question: when a paid ad lead calls after 6 PM, how fast does someone actually talk to them?"
+            )
+        if any(
+            k in target_industry
+            for k in ("dental", "dentist", "clinic", "medical", "vet", "chiro", "medspa")
+        ):
+            if any(
+                k in notes_lower for k in ("emergency", "urgent", "pain", "after-hours", "24/7")
+            ):
+                # 3. Secret-Shopper Curiosity Hook
+                return (
+                    f"Hi {lead_display_name}, {config.agent_name} calling {target_biz}. "
+                    f"Quick weird question—if a brand-new {customer_word} with an urgent issue calls your office at 7 PM tonight, what's the exact experience they get right now?"
+                )
+            # 1. Ghost-Call Audit Hook
+            return (
+                f"Hey {lead_display_name}, {config.agent_name} calling {target_biz}. "
+                f"We noticed a lot of local clinics miss calls during lunch—when your front desk is with a {customer_word}, what happens to your second incoming call?"
+            )
+        # 4. Referral / Peer Benchmark Hook (A/B Choice)
+        return (
+            f"Hey {lead_display_name}, {config.agent_name} calling {target_biz}. "
+            f"We've been talking to {target_industry or 'local'} owners about after-hours calls—are you guys still forwarding those to your personal cell, or do you have an answering setup?"
         )
     return (
         f"Hi {lead_display_name}! This is {config.agent_name}, an automated assistant calling from "

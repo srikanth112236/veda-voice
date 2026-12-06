@@ -16,7 +16,7 @@ from api.app.services.compliance import (
     evaluate_compliance_gate_v2,
     normalize_e164_phone,
 )
-from api.app.services.notifier import TwilioSmsDispatcher
+from api.app.services.notifier import TelnyxSmsDispatcher
 
 logger = logging.getLogger("vedavoice.outbound")
 
@@ -205,7 +205,7 @@ def trigger_speed_to_lead_outbound(
                 f"Our coordinator will call you first thing at 8:05 AM!"
             )
             try:
-                TwilioSmsDispatcher().send(norm_to, sms_body)
+                TelnyxSmsDispatcher(from_number=from_phone or None).send(norm_to, sms_body)
                 logger.info("Sent after-hours holding SMS to %s for tenant %s", norm_to, tenant_id)
             except Exception as e:
                 logger.warning("Failed to send after-hours holding SMS: %s", e)

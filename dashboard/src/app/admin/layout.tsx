@@ -114,6 +114,15 @@ function AdminSidebarNav({ onLinkClick }: { onLinkClick?: () => void }) {
         Industry Packs &amp; Releases
       </Link>
 
+      <Link
+        href="/admin/pitch"
+        onClick={onLinkClick}
+        className={getLinkClass("/admin/pitch")}
+      >
+        <Sparkles className="w-4 h-4 text-violet-600" />
+        Veda Voice Pitch &amp; Listen
+      </Link>
+
       <div className="pt-3 pb-1">
         <span className="text-[10px] font-mono uppercase text-slate-400 font-bold px-3">
           Expansion

@@ -145,7 +145,12 @@ class InternalApiClient:
         )
         self.base_url: str = raw_url.rstrip("/")
         self.timeout = timeout
-        self.internal_secret = os.getenv("INTERNAL_SIGNING_KEY", "")
+        env_name = (os.getenv("ENVIRONMENT") or "development").strip().lower()
+        self.internal_secret = os.getenv("INTERNAL_SIGNING_KEY", "").strip() or (
+            "fake-local-dev-signing-key-not-for-prod-32bytes-min"
+            if env_name not in ("prod", "production")
+            else ""
+        )
         self.cache_dir = Path(cache_dir) if cache_dir else _DEFAULT_CACHE_DIR
         self._memory_cache: dict[str, tuple[float, TenantConfig]] = {}
         self._cache_ttl = 60.0

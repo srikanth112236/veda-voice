@@ -165,9 +165,9 @@ def _resolve_endpointing_profile(
         max_ep = 4.5
         base_silence = 0.75
     elif cadence == "brisk":
-        min_ep = 0.45
-        max_ep = 2.0
-        base_silence = 0.42
+        min_ep = 0.25
+        max_ep = 1.4
+        base_silence = 0.30
     else:
         min_ep = 0.6
         max_ep = 3.0
@@ -372,10 +372,15 @@ async def entrypoint(ctx: JobContext) -> None:
     take_message_tool = create_take_message_tool(message_collector)
 
     # Initialize AgentSession with tenant-tuned VAD, STT keyterms, turn detection, and barge-in guardrails
-    turn_detector = _build_turn_detector()
+    is_pitch_call = str(job_meta.get("purpose") or "") == "product_pitch"
+    turn_detector = None if is_pitch_call else _build_turn_detector()
     ep_profile = _resolve_endpointing_profile(
         config, settings, has_turn_detector=turn_detector is not None
     )
+    if is_pitch_call:
+        ep_profile["min_silence_duration"] = 0.22
+        ep_profile["min_endpointing_delay"] = 0.15
+        ep_profile["max_endpointing_delay"] = 0.55
     stt_instance = _build_stt(settings, config)
     session_kwargs: dict[str, Any] = {
         "stt": stt_instance,
@@ -430,6 +435,7 @@ async def entrypoint(ctx: JobContext) -> None:
         clock=clock,
         max_duration_seconds=max_dur,
         warn_duration_seconds=warn_dur,
+        inactivity_offset_seconds=15.0 if is_pitch_call else 0.0,
         say_callback=monitor_say,
         end_call_callback=monitor_end_call,
     )
@@ -925,6 +931,7 @@ async def entrypoint(ctx: JobContext) -> None:
             "appointment_reminder",
             "callback_scheduled",
             "reactivation",
+            "product_pitch",
             "portal_test_call",
         )
     )
@@ -939,6 +946,22 @@ async def entrypoint(ctx: JobContext) -> None:
     outbound_source = str(outbound_meta.get("source") or "online inquiry")
     outbound_purpose = str(outbound_meta.get("purpose") or "speed_to_lead")
     outbound_appt_time = str(outbound_meta.get("appointment_time") or "")
+    outbound_business_context = {
+        "business_name": outbound_meta.get("business_name") or "",
+        "industry": outbound_meta.get("industry") or "",
+        "pain_points": outbound_meta.get("pain_points") or "",
+        "business_tone": outbound_meta.get("business_tone") or "",
+        "business_address": outbound_meta.get("business_address") or "",
+        "business_email": outbound_meta.get("business_email") or "",
+        "website_notes": outbound_meta.get("website_notes") or "",
+    }
+
+    if outbound_purpose == "product_pitch":
+        config.business = "Veda Voice"
+        config.agent_name = "Veda"
+        config.patience_cadence = "brisk"
+        if "booking" not in config.tools_enabled:
+            config.tools_enabled = [*config.tools_enabled, "booking"]
 
     if is_outbound:
         prompt = build_outbound_system_prompt(
@@ -949,6 +972,7 @@ async def entrypoint(ctx: JobContext) -> None:
             caller_phone=sip_info["caller_number"],
             purpose=outbound_purpose,
             appointment_time=outbound_appt_time,
+            business_context=outbound_business_context,
         )
     else:
         caller_ctx: dict[str, Any] = {}
@@ -1197,6 +1221,7 @@ async def entrypoint(ctx: JobContext) -> None:
             purpose=outbound_purpose,
             service_requested=outbound_service,
             appointment_time=outbound_appt_time,
+            business_context=outbound_business_context,
         )
         if is_outbound
         else (

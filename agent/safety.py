@@ -66,12 +66,14 @@ class SafetyMonitor:
         clock: Clock,
         max_duration_seconds: float = 600.0,
         warn_duration_seconds: float = 540.0,
+        inactivity_offset_seconds: float = 0.0,
         say_callback: Callable[[str], Awaitable[None]] | None = None,
         end_call_callback: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.clock = clock
         self.max_duration_seconds = max_duration_seconds
         self.warn_duration_seconds = warn_duration_seconds
+        self.inactivity_offset_seconds = inactivity_offset_seconds
         self.say_callback = say_callback
         self.end_call_callback = end_call_callback
 
@@ -130,7 +132,8 @@ class SafetyMonitor:
         # 2. Check silence only when agent is not busy and call is not transferred
         if not self.is_agent_busy and not self.call_transferred:
             idle_seconds = current - self.last_activity_time
-            if idle_seconds >= 30.0:
+            shift = self.inactivity_offset_seconds
+            if idle_seconds >= 30.0 + shift:
                 self.ended = True
                 self.end_reason = "silence_timeout"
                 if self.say_callback:
@@ -140,14 +143,14 @@ class SafetyMonitor:
                 if self.end_call_callback:
                     await self.end_call_callback("silence_timeout")
                 return "hung_up_silence"
-            elif idle_seconds >= 20.0 and self.silence_prompts_sent < 2:
+            elif idle_seconds >= 20.0 + shift and self.silence_prompts_sent < 2:
                 self.silence_prompts_sent = 2
                 if self.say_callback:
                     await self.say_callback(
                         "I haven't heard anything from you. Are you still on the line?"
                     )
                 return "prompted_silence_2"
-            elif idle_seconds >= 10.0 and self.silence_prompts_sent < 1:
+            elif idle_seconds >= 10.0 + shift and self.silence_prompts_sent < 1:
                 self.silence_prompts_sent = 1
                 if self.say_callback:
                     await self.say_callback("Are you still there? I'm here to help.")

@@ -65,7 +65,13 @@ def run_campaign_step(
         select(CampaignContact).where(
             CampaignContact.campaign_id == campaign_id,
             (
-                (CampaignContact.status == "pending")
+                (
+                    (CampaignContact.status == "pending")
+                    & (
+                        (CampaignContact.next_attempt_at.is_(None))
+                        | (CampaignContact.next_attempt_at <= now)
+                    )
+                )
                 | (
                     (CampaignContact.status == "failed")
                     & (CampaignContact.attempts_count < campaign.max_attempts_per_contact)
@@ -86,6 +92,7 @@ def run_campaign_step(
         "callback_scheduled": "B",
         "speed_to_lead": "C",
         "reactivation": "D",
+        "product_pitch": "C",
     }
     category = category_map.get(campaign.purpose, "B")
 
@@ -196,7 +203,11 @@ def run_campaign_step(
         from api.app.core.config import settings
 
         trunk_id = settings.LIVEKIT_SIP_OUTBOUND_TRUNK_ID
+        contact_meta = (
+            dict(contact.metadata_json or {}) if isinstance(contact.metadata_json, dict) else {}
+        )
         metadata = {
+            **contact_meta,
             "tenant_id": campaign.tenant_id,
             "call_id": call_id,
             "direction": "outbound",
@@ -321,11 +332,21 @@ def handle_campaign_contact_outcome(
             contact.skip_reason = "sip_invalid_number"
         campaign.completed_contacts += 1
 
-    elif outcome in ("no_answer", "busy", "failed"):
+    elif outcome in ("no_answer", "busy", "failed", "disconnected_early"):
         if contact.attempts_count < campaign.max_attempts_per_contact:
-            # Schedule retry spaced apart
+            # Schedule retry spaced apart; for product_pitch, snap to +1 or +2 days in US business window
             contact.status = "failed"
-            contact.next_attempt_at = now + timedelta(hours=campaign.retry_interval_hours)
+            if campaign.purpose == "product_pitch":
+                from api.app.routers.admin import _next_us_prime_window
+
+                meta = contact.metadata_json if isinstance(contact.metadata_json, dict) else {}
+                us_tz = str(meta.get("us_timezone") or "America/New_York")
+                days_ahead = 1 if contact.attempts_count <= 1 else 2
+                contact.next_attempt_at = _next_us_prime_window(
+                    us_tz, now=now, days_offset=days_ahead
+                )
+            else:
+                contact.next_attempt_at = now + timedelta(hours=campaign.retry_interval_hours)
             logger.info(
                 "Contact %s attempt %d failed (%s); scheduled retry for %s",
                 norm_phone,

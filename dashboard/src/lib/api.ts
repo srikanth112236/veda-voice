@@ -1932,6 +1932,364 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  // Superadmin-Only Internal Veda Voice Pitch
+  getAdminPitchSetup: () =>
+    request<{
+      tenant_id: string;
+      business_name: string;
+      numbers: Array<{ id: string; e164: string; provider: string; status: string }>;
+      campaigns_count: number;
+      active_calls_count: number;
+      calendar_connected: boolean;
+    }>("/api/v1/admin/pitch/setup"),
+
+  registerAdminPitchNumber: (data: { e164: string; friendly_name?: string }) =>
+    request<{ id: string; e164: string; status: string }>("/api/v1/admin/pitch/setup/number", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  listAdminPitchCampaigns: () =>
+    request<
+      Array<{
+        id: string;
+        name: string;
+        purpose: string;
+        status: string;
+        caller_id: string;
+        total_contacts: number;
+        completed_contacts: number;
+        successful_contacts: number;
+        created_at: string;
+      }>
+    >("/api/v1/admin/pitch/campaigns"),
+
+  createAdminPitchCampaign: (data: {
+    name: string;
+    caller_id_e164?: string;
+    contacts: Array<{
+      phone_number: string;
+      recipient_name: string;
+      business_name: string;
+      industry: string;
+      pain_points?: string;
+      business_tone?: string;
+      business_address?: string;
+      business_email?: string;
+      us_timezone?: string;
+      website_notes?: string;
+      extracted_phone?: string;
+      consented: boolean;
+    }>;
+  }) =>
+    request<{
+      id: string;
+      name: string;
+      purpose: string;
+      status: string;
+      caller_id: string;
+      total_contacts: number;
+    }>("/api/v1/admin/pitch/campaigns", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  startAdminPitchCampaign: (campaignId: string) =>
+    request<{ status: string; dispatch_result: Record<string, any> }>(
+      `/api/v1/admin/pitch/campaigns/${campaignId}/start`,
+      { method: "POST" }
+    ),
+
+  pauseAdminPitchCampaign: (campaignId: string) =>
+    request<{ status: string; campaign_id: string }>(
+      `/api/v1/admin/pitch/campaigns/${campaignId}/pause`,
+      { method: "POST" }
+    ),
+
+  listAdminPitchActiveCalls: () =>
+    request<{
+      active: Array<{
+        id: string;
+        call_id: string;
+        caller_number: string;
+        dialed_number: string;
+        outcome: string | null;
+        started_at: string | null;
+        transcript: string | null;
+        summary: string | null;
+        message: Record<string, any> | null;
+      }>;
+      recent: Array<{
+        id: string;
+        call_id: string;
+        caller_number: string;
+        dialed_number: string;
+        outcome: string | null;
+        started_at: string | null;
+        ended_at: string | null;
+        transcript: string | null;
+        summary: string | null;
+        message: Record<string, any> | null;
+      }>;
+    }>("/api/v1/admin/pitch/calls/active"),
+
+  getAdminPitchSupervisionToken: (callId: string) =>
+    request<{
+      status: string;
+      token: string;
+      livekit_url: string;
+      room_name: string;
+      identity: string;
+    }>(`/api/v1/admin/pitch/calls/${callId}/supervision-token`, { method: "POST" }),
+
+  whisperAdminPitchCall: (callId: string, instruction: string) =>
+    request<{ status: string; call_id: string; instruction: string }>(
+      `/api/v1/admin/pitch/calls/${callId}/whisper`,
+      {
+        method: "POST",
+        body: JSON.stringify({ instruction }),
+      }
+    ),
+
+  startAdminPitchDemoCall: (data: {
+    phone_number?: string;
+    recipient_name: string;
+    business_name: string;
+    industry: string;
+    pain_points?: string;
+    business_tone?: string;
+    business_address?: string;
+    business_email?: string;
+    website_notes?: string;
+  }) =>
+    request<{
+      status: string;
+      token: string;
+      livekit_url: string;
+      room_name: string;
+      call_id: string;
+    }>("/api/v1/admin/pitch/demo-call", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  endAdminPitchCall: (callId: string) =>
+    request<{ status: string; call_id: string }>(`/api/v1/admin/pitch/calls/${callId}/end`, {
+      method: "POST",
+    }),
+
+  extractAdminPitchWebsite: (url: string) =>
+    request<{
+      url: string;
+      business_name: string;
+      industry: string;
+      pain_points: string;
+      business_tone: string;
+      business_address: string;
+      business_email: string;
+      us_timezone: string;
+      scheduled_at_utc: string;
+      scheduled_ist_display: string;
+      scheduled_local_display: string;
+      website_notes: string;
+      recipient_name: string;
+      extracted_phone: string;
+      phone_number: string;
+      using_dummy_phone: boolean;
+    }>("/api/v1/admin/pitch/extract-website", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+
+  extractAdminPitchBatch: (urls: string[]) =>
+    request<{
+      total: number;
+      succeeded_count: number;
+      failed_count: number;
+      items: Array<{
+        url: string;
+        business_name: string;
+        industry: string;
+        pain_points: string;
+        business_tone: string;
+        business_address: string;
+        business_email: string;
+        us_timezone: string;
+        scheduled_ist_display: string;
+        scheduled_local_display: string;
+        website_notes: string;
+        recipient_name: string;
+        extracted_phone: string;
+        phone_number: string;
+      }>;
+      errors: Array<{ url: string; error: string }>;
+    }>("/api/v1/admin/pitch/extract-batch", {
+      method: "POST",
+      body: JSON.stringify({ urls }),
+    }),
+
+  getAdminPitchStats: () =>
+    request<{
+      december_target: number;
+      demos_booked: number;
+      today_dials: number;
+      live_connects: number;
+      total_calls: number;
+      queued_leads: number;
+    }>("/api/v1/admin/pitch/stats"),
+
+  deleteAdminPitchCampaign: (campaignId: string) =>
+    request<{ status: string; campaign_id: string }>(
+      `/api/v1/admin/pitch/campaigns/${campaignId}`,
+      { method: "DELETE" }
+    ),
+
+  deleteAdminPitchCall: (callId: string) =>
+    request<{ status: string; call_id: string }>(`/api/v1/admin/pitch/calls/${callId}`, {
+      method: "DELETE",
+    }),
+
+  listAdminPitchCampaignContacts: (campaignId: string) =>
+    request<
+      Array<{
+        id: string;
+        phone_number: string;
+        recipient_name: string;
+        business_name: string;
+        industry: string;
+        business_email: string;
+        extracted_phone: string;
+        us_timezone: string;
+        status: string;
+        last_outcome: string | null;
+        attempts_count: number;
+        next_attempt_at: string | null;
+        scheduled_local_display: string;
+        scheduled_ist_display: string;
+      }>
+    >(`/api/v1/admin/pitch/campaigns/${campaignId}/contacts`),
+
+  rescheduleAdminPitchContact: (contactId: string, outcome = "disconnected_early") =>
+    request<{ status: string; contact_id: string; next_attempt_at: string | null }>(
+      `/api/v1/admin/pitch/contacts/${contactId}/reschedule`,
+      {
+        method: "POST",
+        body: JSON.stringify({ outcome }),
+      }
+    ),
+
+  optOutAdminPitchContact: (contactId: string) =>
+    request<{ status: string; contact_id: string }>(
+      `/api/v1/admin/pitch/contacts/${contactId}/opt-out`,
+      { method: "POST" }
+    ),
+
+  getAdminPitchCalendarAuthUrl: () =>
+    request<{
+      auth_url: string;
+      is_configured: boolean;
+      sandbox_connect_url: string;
+      message: string;
+    }>("/api/v1/admin/pitch/calendar/connect"),
+
+  getAdminPitchCalendarEvents: () =>
+    request<{
+      connected: boolean;
+      calendar_error: string | null;
+      google_events: Array<{
+        id: string;
+        summary: string;
+        start: string | null;
+        end: string | null;
+        status: string;
+        html_link?: string | null;
+        hangout_link?: string | null;
+        attendees: string[];
+        source: string;
+      }>;
+      local_bookings: Array<{
+        id: string;
+        customer_name: string;
+        customer_email: string | null;
+        customer_phone: string;
+        service_type: string;
+        start_at: string | null;
+        end_at: string | null;
+        status: string;
+        meet_link: string | null;
+        notes: string | null;
+      }>;
+    }>("/api/v1/admin/pitch/calendar/events"),
+
+  createAdminPitchManualBooking: (data: {
+    customer_name: string;
+    business_name?: string;
+    customer_email: string;
+    customer_phone?: string;
+    start_at_iso: string;
+    duration_minutes?: number;
+    notes?: string;
+  }) =>
+    request<{
+      id: string;
+      customer_name: string;
+      customer_email: string;
+      service_type: string;
+      start_at: string;
+      end_at: string;
+      status: string;
+      calendar_event_id: string | null;
+      meet_link: string | null;
+    }>("/api/v1/admin/pitch/calendar/bookings/manual", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  updateAdminPitchCallOutcome: (callId: string, outcome: string) =>
+    request<{ status: string; call_id: string; outcome: string }>(
+      `/api/v1/admin/pitch/calls/${callId}/outcome`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ outcome }),
+      }
+    ),
+
+  runDueAdminPitchCampaigns: () =>
+    request<{ campaigns_checked: number; dispatched: number; skipped: number }>(
+      "/api/v1/admin/pitch/campaigns/run-due",
+      { method: "POST" }
+    ),
+
+  getAdminPitchFreeSlots: (dateStr?: string) =>
+    request<{
+      date: string;
+      slots: Array<{ start_iso: string; label: string }>;
+    }>(
+      `/api/v1/admin/pitch/calendar/slots${dateStr ? `?date_str=${encodeURIComponent(dateStr)}` : ""}`
+    ),
+
+  listAdminPitchCallsAndLeads: () =>
+    request<
+      Array<{
+        id: string;
+        call_id: string;
+        caller_number: string;
+        dialed_number: string;
+        outcome: string | null;
+        started_at: string | null;
+        ended_at: string | null;
+        duration_seconds: number;
+        recording_url: string | null;
+        source: string;
+        business_name: string;
+        industry: string;
+        recipient_name: string;
+        pain_points: string;
+        transcript: Array<{ role: string; text: string; time?: string }>;
+        tags: string[];
+      }>
+    >("/api/v1/admin/pitch/calls-and-leads"),
+
   // Industry Packs Engine (Milestone M4c)
   listIndustryPacks: () =>
     request<IndustryPackSummary[]>("/api/v1/portal/industry-packs"),

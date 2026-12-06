@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -110,6 +111,7 @@ class SipTrunkHealthResponse(BaseModel):
 
 class SyncTrunkResponse(BaseModel):
     synced: bool
+    livekit_remote_synced: bool = False
     dispatch_rule: str
     inbound_trunk_id: str
     total_numbers_bound: int
@@ -541,8 +543,50 @@ def get_sip_trunk_telemetry(
     )
 
 
+async def _sync_livekit_inbound_trunk_numbers(
+    trunk_id: str,
+    numbers: list[str],
+) -> tuple[bool, str]:
+    """Push active E.164 numbers allowlist to LiveKit SIP Inbound Trunk via SipService."""
+    url = (os.getenv("LIVEKIT_URL") or getattr(settings, "LIVEKIT_URL", "") or "").strip()
+    key = (os.getenv("LIVEKIT_API_KEY") or getattr(settings, "LIVEKIT_API_KEY", "") or "").strip()
+    secret = (
+        os.getenv("LIVEKIT_API_SECRET") or getattr(settings, "LIVEKIT_API_SECRET", "") or ""
+    ).strip()
+
+    if (
+        not trunk_id
+        or not url
+        or not key
+        or not secret
+        or "<" in url
+        or key.startswith("dev_")
+        or trunk_id == "ST_inbound_dev"
+    ):
+        return False, "LiveKit SIP credentials not configured; skipped remote trunk update"
+
+    try:
+        from livekit import api as lk_api_mod
+
+        lk_api = lk_api_mod.LiveKitAPI(url=url, api_key=key, api_secret=secret)
+        try:
+            await lk_api.sip.update_inbound_trunk_fields(trunk_id, numbers=numbers)
+        finally:
+            if hasattr(lk_api, "aclose"):
+                await lk_api.aclose()
+        logger.info(
+            "Updated LiveKit SIP Inbound Trunk %s with %d active numbers",
+            trunk_id,
+            len(numbers),
+        )
+        return True, f"Remote LiveKit SIP Inbound Trunk ({trunk_id}) updated"
+    except Exception as exc:
+        logger.warning("LiveKit SIP inbound trunk update failed for %s: %s", trunk_id, exc)
+        return False, f"Remote LiveKit trunk update failed: {exc}"
+
+
 @router.post("/trunks/sync", response_model=SyncTrunkResponse)
-def sync_sip_trunk_dispatch_rules(
+async def sync_sip_trunk_dispatch_rules(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Any:
@@ -553,17 +597,26 @@ def sync_sip_trunk_dispatch_rules(
             detail="Only platform admins can trigger LiveKit SIP trunk dispatch synchronization",
         )
 
-    active_numbers = db.scalars(
-        select(PhoneNumber.e164).where(PhoneNumber.status == "active")
-    ).all()
+    active_numbers = list(
+        db.scalars(select(PhoneNumber.e164).where(PhoneNumber.status == "active")).all()
+    )
+    trunk_id = settings.LIVEKIT_SIP_INBOUND_TRUNK_ID
+    remote_synced, remote_note = await _sync_livekit_inbound_trunk_numbers(
+        trunk_id=trunk_id,
+        numbers=active_numbers,
+    )
 
     return SyncTrunkResponse(
         synced=True,
+        livekit_remote_synced=remote_synced,
         dispatch_rule=settings.LIVEKIT_SIP_DISPATCH_RULE_NAME,
-        inbound_trunk_id=settings.LIVEKIT_SIP_INBOUND_TRUNK_ID,
+        inbound_trunk_id=trunk_id,
         total_numbers_bound=len(active_numbers),
-        bindings=list(active_numbers),
-        message=f"Successfully synchronized {len(active_numbers)} active numbers to LiveKit SIP Inbound Trunk ({settings.LIVEKIT_SIP_INBOUND_TRUNK_ID})",
+        bindings=active_numbers,
+        message=(
+            f"Synchronized {len(active_numbers)} active numbers to LiveKit SIP Inbound Trunk "
+            f"({trunk_id}). {remote_note}"
+        ),
     )
 
 
@@ -634,6 +687,15 @@ async def order_telnyx_carrier_number(
     db.add(phone)
     db.commit()
     db.refresh(phone)
+
+    if phone.status == "active":
+        active_numbers = list(
+            db.scalars(select(PhoneNumber.e164).where(PhoneNumber.status == "active")).all()
+        )
+        await _sync_livekit_inbound_trunk_numbers(
+            trunk_id=phone.trunk_id or settings.LIVEKIT_SIP_INBOUND_TRUNK_ID,
+            numbers=active_numbers,
+        )
 
     tenant_name = phone.tenant.name if phone.tenant else "Agency Shared Pool"
     return PhoneNumberResponse(

@@ -280,13 +280,18 @@ def handle_google_oauth_callback(
         }
     else:
         # Live Google token exchange
+        redirect_uri = settings.GOOGLE_REDIRECT_URI
+        host = request.headers.get("host", "")
+        if "localhost" in host or "127.0.0.1" in host:
+            redirect_uri = f"{str(request.base_url).rstrip('/')}/api/v1/portal/calendar/callback"
+
         token_url = "https://oauth2.googleapis.com/token"
         data = urllib.parse.urlencode(
             {
                 "code": code,
                 "client_id": settings.GOOGLE_CLIENT_ID,
                 "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+                "redirect_uri": redirect_uri,
                 "grant_type": "authorization_code",
             }
         ).encode("utf-8")
@@ -355,9 +360,12 @@ def handle_google_oauth_callback(
 
     if request and "text/html" in request.headers.get("accept", ""):
         # Browser was redirected here directly from Google OAuth consent flow
-        return RedirectResponse(
-            url=build_oauth_redirect_url(request, "/portal/integrations?calendar_connected=true")
+        target_path = (
+            "/admin/pitch?calendar_connected=true"
+            if tenant.id == "veda-voice-internal-pitch"
+            else "/portal/integrations?calendar_connected=true"
         )
+        return RedirectResponse(url=build_oauth_redirect_url(request, target_path))
 
     return {"status": "connected", "tenant_id": tenant.id, "provider": "google_calendar"}
 

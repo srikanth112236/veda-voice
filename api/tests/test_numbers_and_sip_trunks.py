@@ -266,3 +266,49 @@ def test_sip_trunk_telemetry_and_dispatch_sync() -> None:
         headers={"Authorization": f"Bearer {user_token}"},
     )
     assert forbidden_resp.status_code == 403
+
+
+def test_sip_trunk_sync_pushes_numbers_to_livekit_when_configured(monkeypatch) -> None:
+    """Verify /numbers/trunks/sync calls LiveKit SipService.update_inbound_trunk_fields."""
+    captured: dict[str, object] = {}
+
+    class _FakeSipService:
+        async def update_inbound_trunk_fields(self, trunk_id: str, *, numbers: list[str]) -> None:
+            captured["trunk_id"] = trunk_id
+            captured["numbers"] = numbers
+
+    class _FakeLiveKitAPI:
+        def __init__(self, url: str, api_key: str, api_secret: str) -> None:
+            captured["url"] = url
+            self.sip = _FakeSipService()
+
+        async def aclose(self) -> None:
+            captured["closed"] = True
+
+    import livekit.api as lk_api_mod
+
+    monkeypatch.setattr(lk_api_mod, "LiveKitAPI", _FakeLiveKitAPI)
+    monkeypatch.setenv("LIVEKIT_URL", "wss://prod-test.livekit.cloud")
+    monkeypatch.setenv("LIVEKIT_API_KEY", "APIprodkey123")
+    monkeypatch.setenv("LIVEKIT_API_SECRET", "prodsecret123")
+    monkeypatch.setattr(settings, "LIVEKIT_SIP_INBOUND_TRUNK_ID", "ST_inbound_prod_test")
+
+    admin_login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": settings.PLATFORM_ADMIN_EMAIL,
+            "password": settings.PLATFORM_ADMIN_PASSWORD,
+        },
+    )
+    assert admin_login.status_code == 200
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+    sync_resp = client.post("/api/v1/numbers/trunks/sync", headers=admin_headers)
+    assert sync_resp.status_code == 200
+    body = sync_resp.json()
+    assert body["synced"] is True
+    assert body["livekit_remote_synced"] is True
+    assert captured["trunk_id"] == "ST_inbound_prod_test"
+    assert isinstance(captured["numbers"], list)
+    assert len(captured["numbers"]) == body["total_numbers_bound"]
+    assert captured["closed"] is True

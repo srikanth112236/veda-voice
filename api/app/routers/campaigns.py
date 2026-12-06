@@ -84,6 +84,12 @@ def create_campaign(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Create a new outbound voice campaign with target contact list."""
+    if payload.purpose == "product_pitch":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Internal pitch campaigns are restricted to platform administrators.",
+        )
+
     # Resolve caller ID (verify tenant owns number)
     caller_phone = None
     if payload.caller_id_e164:
