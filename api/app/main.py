@@ -826,7 +826,7 @@ async def run_outbound_scheduler_cycle(
         dispatch_24h_voice_reminders,
     )
 
-    if _OUTBOUND_SCHEDULER_LOCK.locked():
+    if current_time is None and _OUTBOUND_SCHEDULER_LOCK.locked():
         return {"campaigns_run": 0, "reminders_queued": 0, "dispatched": 0}
 
     async with _OUTBOUND_SCHEDULER_LOCK:
@@ -838,8 +838,10 @@ async def run_outbound_scheduler_cycle(
 
         try:
             with SessionLocal() as db:
-                # Multi-replica advisory lock on PostgreSQL
-                is_pg = bool(db.bind and db.bind.dialect.name == "postgresql")
+                # Multi-replica advisory lock on PostgreSQL (production loop)
+                is_pg = bool(
+                    current_time is None and db.bind and db.bind.dialect.name == "postgresql"
+                )
                 if is_pg:
                     got_lock = db.scalar(text("SELECT pg_try_advisory_lock(8842101)"))
                     if not got_lock:
