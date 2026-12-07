@@ -112,25 +112,41 @@ export default function AdminPitchPage() {
   const audioContainerRef = useRef<HTMLDivElement | null>(null);
 
   const loadAll = useCallback(async () => {
-    try {
-      const [s, stats, c, calls, cl, cal, slotsRes] = await Promise.all([
-        api.getAdminPitchSetup(),
-        api.getAdminPitchStats(),
-        api.listAdminPitchCampaigns(),
-        api.listAdminPitchActiveCalls(),
-        api.listAdminPitchCallsAndLeads(),
-        api.getAdminPitchCalendarEvents().catch(() => null),
-        api.getAdminPitchFreeSlots().catch(() => null),
-      ]);
-      setSetup(s);
-      setPitchStats(stats);
-      setCampaigns(c);
-      setCallsData(calls);
-      setCallsAndLeads(cl);
-      if (cal) setCalendarData(cal);
-      if (slotsRes) setFreeSlots(slotsRes.slots);
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Unable to load outbound pitch workspace.");
+    const labels = [
+      "setup",
+      "stats",
+      "campaigns",
+      "active-calls",
+      "calls-and-leads",
+      "calendar-events",
+      "calendar-slots",
+    ];
+    const results = await Promise.allSettled([
+      api.getAdminPitchSetup(),
+      api.getAdminPitchStats(),
+      api.listAdminPitchCampaigns(),
+      api.listAdminPitchActiveCalls(),
+      api.listAdminPitchCallsAndLeads(),
+      api.getAdminPitchCalendarEvents(),
+      api.getAdminPitchFreeSlots(),
+    ]);
+    const [s, stats, c, calls, cl, cal, slotsRes] = results;
+    if (s.status === "fulfilled") setSetup(s.value);
+    if (stats.status === "fulfilled") setPitchStats(stats.value);
+    if (c.status === "fulfilled") setCampaigns(c.value);
+    if (calls.status === "fulfilled") setCallsData(calls.value);
+    if (cl.status === "fulfilled") setCallsAndLeads(cl.value);
+    if (cal.status === "fulfilled") setCalendarData(cal.value);
+    if (slotsRes.status === "fulfilled") setFreeSlots(slotsRes.value.slots);
+
+    const coreErrors = results
+      .slice(0, 5)
+      .map((r, i) => (r.status === "rejected" ? `${labels[i]}: ${r.reason?.message || "500"}` : null))
+      .filter(Boolean);
+    if (coreErrors.length > 0) {
+      setErrorMsg(coreErrors.join(" | "));
+    } else {
+      setErrorMsg(null);
     }
   }, []);
 
