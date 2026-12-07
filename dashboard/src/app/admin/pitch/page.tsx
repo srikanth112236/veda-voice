@@ -639,7 +639,7 @@ export default function AdminPitchPage() {
             />
             <button
               type="submit"
-              className="rounded-lg bg-[var(--ink-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--surface-panel)] hover:opacity-90"
+              className="rounded-lg bg-[var(--ink-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
             >
               Bind Number
             </button>
@@ -693,7 +693,7 @@ export default function AdminPitchPage() {
           onClick={() => setActiveTab("live_desk")}
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
             activeTab === "live_desk"
-              ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+              ? "bg-[var(--ink-primary)] text-white"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]"
           }`}
         >
@@ -711,7 +711,7 @@ export default function AdminPitchPage() {
           onClick={() => setActiveTab("intake")}
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
             activeTab === "intake"
-              ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+              ? "bg-[var(--ink-primary)] text-white"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]"
           }`}
         >
@@ -729,7 +729,7 @@ export default function AdminPitchPage() {
           onClick={() => setActiveTab("campaigns")}
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
             activeTab === "campaigns"
-              ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+              ? "bg-[var(--ink-primary)] text-white"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]"
           }`}
         >
@@ -743,7 +743,7 @@ export default function AdminPitchPage() {
           onClick={() => setActiveTab("calls_leads")}
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
             activeTab === "calls_leads"
-              ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+              ? "bg-[var(--ink-primary)] text-white"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]"
           }`}
         >
@@ -757,7 +757,7 @@ export default function AdminPitchPage() {
           onClick={() => setActiveTab("calendar")}
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
             activeTab === "calendar"
-              ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+              ? "bg-[var(--ink-primary)] text-white"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]"
           }`}
         >
@@ -842,7 +842,7 @@ export default function AdminPitchPage() {
                       onClick={() => setSelectedLiveCallId(c.call_id)}
                       className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
                         (selectedLiveCallId || callsData.active[0]?.call_id) === c.call_id
-                          ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+                          ? "bg-[var(--ink-primary)] text-white"
                           : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
                       }`}
                     >
@@ -874,7 +874,7 @@ export default function AdminPitchPage() {
                     <button
                       type="button"
                       onClick={() => startListening(call.call_id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--surface-panel)] hover:opacity-90"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
                     >
                       <Volume2 className="w-3.5 h-3.5" />
                       {listeningCallId === call.call_id ? "Listening Live" : "Listen Live"}
@@ -909,7 +909,7 @@ export default function AdminPitchPage() {
                     <button
                       type="button"
                       onClick={() => handleSendWhisper(call.call_id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-[var(--surface-panel)] hover:opacity-90"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-white hover:opacity-90"
                     >
                       <Send className="w-3.5 h-3.5" />
                       Whisper
@@ -1010,7 +1010,7 @@ export default function AdminPitchPage() {
                 type="button"
                 disabled={extracting}
                 onClick={handleAutofillWebsite}
-                className="rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-[var(--surface-panel)] hover:opacity-90 disabled:opacity-50"
+                className="rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 {extracting ? "Extracting..." : "Extract Details"}
               </button>
@@ -1028,7 +1028,7 @@ export default function AdminPitchPage() {
                 type="button"
                 disabled={extracting}
                 onClick={handleBulkExtractWebsites}
-                className="rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-[var(--surface-panel)] hover:opacity-90 disabled:opacity-50"
+                className="rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 {extracting ? "Extracting Batch..." : "Extract & Schedule Batch"}
               </button>
@@ -1224,7 +1224,7 @@ export default function AdminPitchPage() {
               <button
                 type="button"
                 onClick={handleCreateCampaign}
-                className="rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-[var(--surface-panel)] hover:opacity-90"
+                className="rounded-lg bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-white hover:opacity-90"
               >
                 Save Campaign
               </button>
@@ -1395,7 +1395,7 @@ export default function AdminPitchPage() {
                   onClick={() => setSourceFilter(f)}
                   className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                     sourceFilter === f
-                      ? "bg-[var(--ink-primary)] text-[var(--surface-panel)]"
+                      ? "bg-[var(--ink-primary)] text-white"
                       : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >

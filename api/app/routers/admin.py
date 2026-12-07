@@ -968,6 +968,11 @@ INTERNAL_PITCH_TENANT_ID = "veda-voice-internal-pitch"
 
 def _get_or_create_pitch_tenant(db: Session) -> Tenant:
     """Return or initialize the dedicated internal Veda Voice pitch tenant."""
+    from sqlalchemy.exc import IntegrityError
+
+    from api.app.core.deps import _set_pg_tenant_rls
+
+    _set_pg_tenant_rls(db, INTERNAL_PITCH_TENANT_ID)
     tenant = db.scalar(select(Tenant).where(Tenant.id == INTERNAL_PITCH_TENANT_ID))
     if tenant:
         return tenant
@@ -984,36 +989,44 @@ def _get_or_create_pitch_tenant(db: Session) -> Tenant:
         config={"internal_pitch": True},
     )
     db.add(tenant)
-    db.flush()
+    try:
+        db.flush()
 
-    profile = AgentProfile(
-        tenant_id=tenant.id,
-        agent_name="Veda",
-        greeting="Hi, this is Veda from Veda Voice.",
-        services=[
-            "24/7 AI Voice Receptionist",
-            "Automated Appointment & Demo Booking",
-            "Speed-to-Lead Outbound Follow-Up",
-            "Live Call Transfer & CRM Sync",
-        ],
-        faq=[
-            {
-                "category": "general",
-                "question": "What does Veda Voice do?",
-                "answer": "Veda Voice answers every inbound call 24/7, qualifies leads, books appointments directly into your calendar, and follows up on missed calls automatically.",
-            },
-            {
-                "category": "pricing",
-                "question": "How does pricing work?",
-                "answer": "Plans scale with monthly call minutes and include your dedicated phone number, calendar sync, and CRM dashboard. We can walk through exact numbers on a quick 15-minute demo.",
-            },
-        ],
-        recording_disclosure=True,
-    )
-    db.add(profile)
-    db.commit()
-    db.refresh(tenant)
-    return tenant
+        profile = AgentProfile(
+            tenant_id=tenant.id,
+            agent_name="Veda",
+            greeting="Hi, this is Veda from Veda Voice.",
+            services=[
+                "24/7 AI Voice Receptionist",
+                "Automated Appointment & Demo Booking",
+                "Speed-to-Lead Outbound Follow-Up",
+                "Live Call Transfer & CRM Sync",
+            ],
+            faq=[
+                {
+                    "category": "general",
+                    "question": "What does Veda Voice do?",
+                    "answer": "Veda Voice answers every inbound call 24/7, qualifies leads, books appointments directly into your calendar, and follows up on missed calls automatically.",
+                },
+                {
+                    "category": "pricing",
+                    "question": "How does pricing work?",
+                    "answer": "Plans scale with monthly call minutes and include your dedicated phone number, calendar sync, and CRM dashboard. We can walk through exact numbers on a quick 15-minute demo.",
+                },
+            ],
+            recording_disclosure=True,
+        )
+        db.add(profile)
+        db.commit()
+        db.refresh(tenant)
+        return tenant
+    except IntegrityError:
+        db.rollback()
+        _set_pg_tenant_rls(db, INTERNAL_PITCH_TENANT_ID)
+        existing = db.scalar(select(Tenant).where(Tenant.id == INTERNAL_PITCH_TENANT_ID))
+        if existing is None:
+            raise
+        return existing
 
 
 class PitchNumberRequest(BaseModel):
