@@ -9,6 +9,7 @@ import api.app.models.call  # noqa: F401
 import api.app.models.compliance  # noqa: F401
 import api.app.models.crm  # noqa: F401
 import api.app.models.crm_sync  # noqa: F401
+import api.app.models.demo  # noqa: F401
 import api.app.models.entitlement  # noqa: F401
 import api.app.models.industry_pack  # noqa: F401
 import api.app.models.knowledge  # noqa: F401

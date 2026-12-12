@@ -929,9 +929,12 @@ async def lifespan(app: FastAPI) -> Any:
         logging.getLogger("uvicorn.error").error(f"Startup DB init error: {exc}")
 
     # Start automated 60-second background outbox sweeper & outbound scheduler
+    from api.app.services.demo_cleanup import demo_cleanup_loop
+
     stop_event = asyncio.Event()
     sweeper_task = asyncio.create_task(_crm_outbox_sweeper_loop(stop_event))
     outbound_task = asyncio.create_task(_outbound_scheduler_loop(stop_event))
+    demo_cleanup_task = asyncio.create_task(demo_cleanup_loop(stop_event))
 
     try:
         yield
@@ -939,9 +942,12 @@ async def lifespan(app: FastAPI) -> Any:
         stop_event.set()
         sweeper_task.cancel()
         outbound_task.cancel()
+        demo_cleanup_task.cancel()
         try:
             await asyncio.wait_for(
-                asyncio.gather(sweeper_task, outbound_task, return_exceptions=True),
+                asyncio.gather(
+                    sweeper_task, outbound_task, demo_cleanup_task, return_exceptions=True
+                ),
                 timeout=5.0,
             )
         except (asyncio.CancelledError, TimeoutError, Exception):

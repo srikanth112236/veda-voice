@@ -19,6 +19,7 @@ from api.app.models.crm_sync import (
     CRMEntityLink,
     CRMSyncOutbox,
 )
+from api.app.models.demo import DemoSession
 from api.app.models.entitlement import (
     FeatureFlag,
     Plan,
@@ -87,4 +88,5 @@ __all__ = [
     "TenantPackApplication",
     "CustomerQuote",
     "CustomerInvoice",
+    "DemoSession",
 ]

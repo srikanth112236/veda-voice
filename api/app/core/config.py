@@ -52,6 +52,18 @@ class Settings(BaseSettings):
     GLOBAL_MAX_CONCURRENT: int = 40
     GLOBAL_MAX_OUTBOUND: int = 10
 
+    # Public demo page (/demo): platform-level, not tenant data
+    PUBLIC_DEMO_ENABLED: bool = True
+    PUBLIC_DEMO_ACCESS_MODE: str = "captcha"  # open | captcha | email
+    PUBLIC_DEMO_MAX_SECONDS: int = 900
+    PUBLIC_DEMO_RETENTION_DAYS: int = 7
+    PUBLIC_DEMO_MAX_CONCURRENT: int = 5
+    PUBLIC_DEMO_DAILY_MINUTES_BUDGET: int = 300
+    PUBLIC_DEMO_MAX_SESSIONS_PER_IP_PER_HOUR: int = 2
+    PUBLIC_DEMO_MAX_SESSIONS_PER_IP_PER_DAY: int = 5
+    TURNSTILE_SITE_KEY: str = ""
+    TURNSTILE_SECRET_KEY: str = ""
+
     # LiveKit SIP Trunking & Carrier Telephony
     LIVEKIT_URL: str = ""
     LIVEKIT_API_KEY: str = ""

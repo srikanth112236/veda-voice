@@ -27,6 +27,7 @@ from api.app.core.config import settings
 from api.app.core.security import create_access_token, decode_access_token
 from api.app.db.session import get_db
 from api.app.models.call import Call
+from api.app.models.demo import DemoSession
 from api.app.models.subscription import Subscription, UsageRecord
 from api.app.models.tenant import PhoneNumber, Tenant
 from api.app.services.calendar.availability import AvailableSlotsResponse, compute_available_slots
@@ -39,6 +40,12 @@ from api.app.services.calendar.booking import (
     cancel_booking as cancel_booking_service,
 )
 from api.app.services.crm_ingest import link_booking_to_crm, upsert_crm_contact_from_call
+from api.app.services.demo_sessions import (
+    DemoNotFoundError,
+    build_agent_demo_config,
+    end_demo_session,
+    get_demo_session_by_id,
+)
 from api.app.services.integrations.google_sheets import sync_call_result_to_sheets
 from api.app.services.integrations.sync_dispatcher import dispatch_all_crm_and_webhook_sync
 from api.app.services.intelligence import extract_post_call_intelligence
@@ -2379,3 +2386,80 @@ def internal_send_quote_link(
         "quote_url": quote_url,
         "sms_sent": sms_sent,
     }
+
+
+# ===========================================================================
+# Public demo (/demo) agent endpoints
+# ===========================================================================
+
+
+class InternalDemoAgentConfigResponse(BaseModel):
+    session_id: str
+    business_name: str
+    website_url: str
+    profile: dict[str, Any]
+    settings: dict[str, Any]
+    max_seconds: int
+    remaining_seconds: int
+    ends_at: str
+    access_mode: str
+
+
+class InternalDemoCompleteRequest(BaseModel):
+    transcript: list[dict[str, Any]] = Field(default_factory=list)
+    end_reason: str = "agent_completed"
+    duration_seconds: int | None = None
+
+
+class InternalDemoCompleteResponse(BaseModel):
+    status: str
+    duration_seconds: int
+
+
+@router.get(
+    "/demo/sessions/{session_id}/config",
+    response_model=InternalDemoAgentConfigResponse,
+    dependencies=[Depends(_verify_internal_secret)],
+)
+def get_internal_demo_config(session_id: str, db: Session = Depends(get_db)) -> Any:
+    """Return the demo business profile and settings to the voice agent."""
+    try:
+        session = get_demo_session_by_id(db, session_id)
+    except DemoNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    if session.status != "live":
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="This demo has already ended.",
+        )
+
+    return InternalDemoAgentConfigResponse(**build_agent_demo_config(session))
+
+
+@router.post(
+    "/demo/sessions/{session_id}/complete",
+    response_model=InternalDemoCompleteResponse,
+    dependencies=[Depends(_verify_internal_secret)],
+)
+def complete_internal_demo(
+    session_id: str,
+    payload: InternalDemoCompleteRequest,
+    db: Session = Depends(get_db),
+) -> InternalDemoCompleteResponse:
+    """Store the final demo transcript and end the session."""
+    session = db.get(DemoSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo session not found.")
+
+    end_demo_session(
+        db,
+        session,
+        reason=payload.end_reason or "agent_completed",
+        transcript=payload.transcript,
+        duration_seconds=payload.duration_seconds,
+    )
+    return InternalDemoCompleteResponse(
+        status=session.status,
+        duration_seconds=session.duration_seconds,
+    )
