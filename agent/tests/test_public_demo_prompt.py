@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agent.demo import demo_profile_to_tenant_config
+from agent.demo import demo_profile_to_tenant_config, resolve_demo_context
 from agent.prompts import build_public_demo_prompt
 
 PROFILE = {
@@ -90,3 +90,39 @@ def test_unknown_pricing_mode_falls_back_to_no_quote() -> None:
         PROFILE, {"pricing_mode": "give_everything_free"}, session_id="x"
     )
     assert config.pricing_mode == "no_quote"
+
+
+def test_resolve_demo_context_prefers_fresh_api_config() -> None:
+    profile, settings, seconds = resolve_demo_context(
+        {"profile": {"business_name": "Meta"}, "settings": {"pricing_mode": "range"}},
+        {
+            "profile": {"business_name": "Api"},
+            "settings": {"pricing_mode": "listed"},
+            "max_seconds": 900,
+            "remaining_seconds": 600,
+        },
+    )
+    assert profile["business_name"] == "Api"
+    assert settings["pricing_mode"] == "listed"
+    assert seconds == 600
+
+
+def test_resolve_demo_context_falls_back_to_dispatch_metadata() -> None:
+    profile, settings, seconds = resolve_demo_context(
+        {
+            "profile": {"business_name": "Meta"},
+            "settings": {"pricing_mode": "range"},
+            "max_seconds": 300,
+        },
+        None,
+    )
+    assert profile["business_name"] == "Meta"
+    assert settings["pricing_mode"] == "range"
+    assert seconds == 300
+
+
+def test_resolve_demo_context_is_empty_without_config_or_metadata() -> None:
+    profile, settings, seconds = resolve_demo_context({}, None)
+    assert profile == {}
+    assert settings == {}
+    assert seconds == 900

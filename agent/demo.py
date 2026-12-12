@@ -183,6 +183,33 @@ def demo_profile_to_tenant_config(
     )
 
 
+def resolve_demo_context(
+    job_meta: dict[str, Any], fetched: dict[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any], int]:
+    """Resolve profile, settings and the time budget.
+
+    Prefer the fresh API config (it carries the server clock), but fall back to
+    the dispatch metadata so a transient internal-API failure never kills a demo.
+    """
+    fetched = fetched or {}
+
+    profile = fetched.get("profile")
+    if not isinstance(profile, dict) or not profile:
+        meta_profile = job_meta.get("profile")
+        profile = meta_profile if isinstance(meta_profile, dict) else {}
+
+    settings = fetched.get("settings")
+    if not isinstance(settings, dict) or not settings:
+        meta_settings = job_meta.get("settings")
+        settings = meta_settings if isinstance(meta_settings, dict) else {}
+
+    configured = int(
+        fetched.get("max_seconds") or job_meta.get("max_seconds") or DEFAULT_DEMO_MAX_SECONDS
+    )
+    remaining = int(fetched.get("remaining_seconds") or configured)
+    return profile, settings, max(30, min(remaining, configured))
+
+
 def build_transcript_turn_packet(
     *,
     call_id: str,

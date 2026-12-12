@@ -36,6 +36,7 @@ from agent.demo import (
     build_transcript_turn_packet,
     demo_profile_to_tenant_config,
     map_end_reason,
+    resolve_demo_context,
     transcript_payload,
 )
 from agent.post_call import dispatch_post_call_notification
@@ -267,16 +268,18 @@ async def entrypoint(ctx: JobContext) -> None:
     demo_settings: dict[str, Any] = {}
     demo_max_seconds = DEFAULT_DEMO_MAX_SECONDS
     if is_public_demo:
-        demo_config = await asyncio.to_thread(
-            lambda: default_api_client.fetch_demo_config(demo_session_id) or {}
+        fetched_config = await asyncio.to_thread(
+            lambda: default_api_client.fetch_demo_config(demo_session_id)
         )
-        raw_profile = demo_config.get("profile")
-        raw_settings = demo_config.get("settings")
-        demo_profile = raw_profile if isinstance(raw_profile, dict) else {}
-        demo_settings = raw_settings if isinstance(raw_settings, dict) else {}
-        configured_max = int(demo_config.get("max_seconds") or DEFAULT_DEMO_MAX_SECONDS)
-        remaining = int(demo_config.get("remaining_seconds") or configured_max)
-        demo_max_seconds = max(30, min(remaining, configured_max))
+        demo_config = fetched_config or {}
+        demo_profile, demo_settings, demo_max_seconds = resolve_demo_context(
+            job_meta, fetched_config
+        )
+        if fetched_config is None and demo_profile:
+            logger.warning(
+                "Demo config fetch failed for '%s'; using dispatch metadata fallback",
+                demo_session_id,
+            )
 
     if is_public_demo:
         config = demo_profile_to_tenant_config(
@@ -285,7 +288,7 @@ async def entrypoint(ctx: JobContext) -> None:
             session_id=demo_session_id or room_name,
             max_seconds=demo_max_seconds,
         )
-        if not demo_config:
+        if not demo_config and not demo_profile:
             logger.warning(
                 "Demo session '%s' unavailable; playing fallback notice", demo_session_id
             )

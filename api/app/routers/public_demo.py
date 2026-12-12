@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from api.app.core.config import settings
 from api.app.db.session import get_db
+from api.app.models.demo import DemoSession
 from api.app.services.demo_sessions import (
     DemoBudgetExceededError,
     DemoBusyError,
@@ -105,7 +106,23 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-async def _start_livekit_demo(room_name: str, session_id: str, max_seconds: int) -> tuple[str, str]:
+def build_demo_dispatch_metadata(session: DemoSession, max_seconds: int) -> dict[str, Any]:
+    """Metadata the agent needs to run a demo even if the internal API is briefly unavailable."""
+    profile = session.profile_json if isinstance(session.profile_json, dict) else {}
+    settings_payload = session.settings_json if isinstance(session.settings_json, dict) else {}
+    return {
+        "purpose": "public_demo",
+        "demo_session_id": session.id,
+        "max_seconds": int(max_seconds),
+        "business_name": str(profile.get("business_name") or ""),
+        "profile": profile,
+        "settings": settings_payload,
+    }
+
+
+async def _start_livekit_demo(
+    room_name: str, session: DemoSession, max_seconds: int
+) -> tuple[str, str]:
     """Dispatch the receptionist agent and return (livekit_url, browser_join_token)."""
     lk_url = str(os.getenv("LIVEKIT_URL") or settings.LIVEKIT_URL)
     lk_key = str(os.getenv("LIVEKIT_API_KEY") or settings.LIVEKIT_API_KEY)
@@ -128,13 +145,7 @@ async def _start_livekit_demo(room_name: str, session_id: str, max_seconds: int)
                 lk_api.CreateAgentDispatchRequest(
                     agent_name="receptionist",
                     room=room_name,
-                    metadata=json.dumps(
-                        {
-                            "purpose": "public_demo",
-                            "demo_session_id": session_id,
-                            "max_seconds": max_seconds,
-                        }
-                    ),
+                    metadata=json.dumps(build_demo_dispatch_metadata(session, max_seconds)),
                 )
             )
     except Exception as exc:  # dispatch failure must not block the browser join
@@ -142,7 +153,7 @@ async def _start_livekit_demo(room_name: str, session_id: str, max_seconds: int)
 
     token = (
         lk_api.AccessToken(lk_key, lk_secret)
-        .with_identity(f"demo-caller-{session_id[:8]}")
+        .with_identity(f"demo-caller-{session.id[:8]}")
         .with_name("Demo caller")
         .with_grants(
             lk_api.VideoGrants(
@@ -257,7 +268,7 @@ async def create_public_demo_session(
 
     try:
         livekit_url, livekit_token = await _start_livekit_demo(
-            room_name, session.id, int(settings.PUBLIC_DEMO_MAX_SECONDS)
+            room_name, session, int(settings.PUBLIC_DEMO_MAX_SECONDS)
         )
     except HTTPException:
         end_demo_session(db, session, reason="dispatch_failed")

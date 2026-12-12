@@ -13,6 +13,7 @@ from api.app.core.config import settings
 from api.app.db.session import SessionLocal
 from api.app.main import app
 from api.app.models.demo import DemoSession
+from api.app.routers.public_demo import build_demo_dispatch_metadata
 from api.app.services.demo_sessions import hash_ip
 from api.app.services.website_analyzer import AnalysisResult
 
@@ -109,6 +110,20 @@ def test_create_session_returns_token_and_hashes_ip() -> None:
     assert session.ip_hash != "203.0.113.10"
     assert session.ends_at is not None and session.started_at is not None
     assert 890 <= (session.ends_at - session.started_at).total_seconds() <= 910
+
+
+def test_dispatch_metadata_carries_demo_profile() -> None:
+    response = _start_session(settings_payload={"pricing_mode": "range"})
+    session = _get_session(response.json()["public_token"])
+
+    metadata = build_demo_dispatch_metadata(session, 900)
+
+    assert metadata["purpose"] == "public_demo"
+    assert metadata["demo_session_id"] == session.id
+    assert metadata["max_seconds"] == 900
+    assert metadata["business_name"] == "Acme Plumbing"
+    assert metadata["settings"]["pricing_mode"] == "range"
+    assert metadata["profile"]["industry"] == "plumbing"
 
 
 def test_settings_are_whitelisted() -> None:
