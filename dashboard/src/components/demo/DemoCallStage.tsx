@@ -14,6 +14,8 @@ interface DemoCallStageProps {
   error: string | null;
   muted: boolean;
   audioBlocked: boolean;
+  micLevel: number;
+  interimText: string;
   transcript: TranscriptTurn[];
   phase: string;
   remainingSeconds: number;
@@ -32,6 +34,8 @@ export function DemoCallStage({
   error,
   muted,
   audioBlocked,
+  micLevel,
+  interimText,
   transcript,
   phase,
   remainingSeconds,
@@ -98,15 +102,28 @@ export function DemoCallStage({
         </p>
       ) : null}
 
+      <div className="mt-3 flex items-center gap-2" aria-label="Your microphone level">
+        <Mic className={`h-3.5 w-3.5 ${muted ? "text-red-500" : "text-[var(--ink-muted)]"}`} aria-hidden="true" />
+        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+          <div
+            className={`h-full rounded-full transition-[width] duration-150 ${muted ? "bg-red-300" : "bg-[var(--accent-signal)]"}`}
+            style={{ width: `${Math.round(micLevel * 100)}%` }}
+          />
+        </div>
+        <span className="text-[11px] text-[var(--ink-muted)]">
+          {muted ? "Mic muted" : "Your mic is live (not played back, to avoid echo)"}
+        </span>
+      </div>
+
       <div className="mt-4">
         <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
           <Radio className="h-3 w-3" aria-hidden="true" />
           Live transcript
         </div>
-        <LiveTranscript turns={transcript} />
+        <LiveTranscript turns={transcript} interimText={interimText} />
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="sticky bottom-2 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--surface-panel)] pt-3">
         <button
           type="button"
           onClick={onToggleMute}

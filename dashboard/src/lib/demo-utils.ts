@@ -15,7 +15,14 @@ export interface DemoPhaseMessage {
   remaining_seconds: number;
 }
 
-export type DemoDataMessage = DemoTranscriptMessage | DemoPhaseMessage;
+export interface DemoInterimMessage {
+  type: "transcript_interim";
+  role: string;
+  text: string;
+  is_final: boolean;
+}
+
+export type DemoDataMessage = DemoTranscriptMessage | DemoPhaseMessage | DemoInterimMessage;
 
 export const PHASE_LABELS: Record<string, string> = {
   setup: "Getting started",
@@ -64,6 +71,14 @@ export function parseDemoDataPacket(payload: Uint8Array): DemoDataMessage | null
         type: "demo_phase",
         phase: parsed.phase,
         remaining_seconds: Number(parsed.remaining_seconds) || 0,
+      };
+    }
+    if (parsed.type === "transcript_interim" && typeof parsed.text === "string") {
+      return {
+        type: "transcript_interim",
+        role: String(parsed.role || "user"),
+        text: parsed.text,
+        is_final: Boolean(parsed.is_final),
       };
     }
     return null;

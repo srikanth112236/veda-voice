@@ -110,6 +110,13 @@ export default function DemoPage() {
     }
   }, [demoSession.status, step, disconnect]);
 
+  // Keep the live stage at the top of the screen - transcript and controls must be visible.
+  useEffect(() => {
+    if (step === "call" || step === "ended" || step === "precheck") {
+      window.scrollTo({ top: 0 });
+    }
+  }, [step]);
+
   // If the agent leaves the room first (for example at the hard stop), end the session too.
   useEffect(() => {
     if (step !== "call") return;
@@ -179,7 +186,7 @@ export default function DemoPage() {
     <div className="flex min-h-screen flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
       <PublicHeader />
       <main className="flex-1">
-        <DemoHero />
+        {step === "input" || step === "analyzing" || step === "review" ? <DemoHero /> : null}
 
         <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
           <StepRail active={STEP_INDEX[step]} />
@@ -272,6 +279,8 @@ export default function DemoPage() {
               error={livekit.error}
               muted={livekit.muted}
               audioBlocked={livekit.audioBlocked}
+              micLevel={livekit.micLevel}
+              interimText={livekit.interimText}
               transcript={livekit.transcript}
               phase={livekit.phase}
               remainingSeconds={demoSession.remainingSeconds}

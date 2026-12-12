@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from agent.demo import (
+    build_interim_packet,
     build_phase_packet,
     build_transcript_turn_packet,
     map_end_reason,
@@ -29,6 +30,16 @@ def test_transcript_turn_packet_shape() -> None:
         "text": "Hi, this is Veda.",
         "time": "2026-12-12T10:00:00+00:00",
         "interrupted": False,
+    }
+
+
+def test_interim_packet_shape() -> None:
+    packet = json.loads(build_interim_packet(role="user", text="Hola, hablo espa", is_final=False))
+    assert packet == {
+        "type": "transcript_interim",
+        "role": "user",
+        "text": "Hola, hablo espa",
+        "is_final": False,
     }
 
 

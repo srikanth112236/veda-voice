@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -35,6 +35,9 @@ export function PreCallCheck({
 }: PreCallCheckProps) {
   const [micState, setMicState] = useState<MicState>("idle");
   const [micLabel, setMicLabel] = useState("");
+  const [micLevel, setMicLevel] = useState(0);
+  const [micHeard, setMicHeard] = useState<boolean | null>(null);
+  const testRef = useRef<{ context: AudioContext; stream: MediaStream; raf: number } | null>(null);
   const [email, setEmail] = useState("");
   const [consent, setConsent] = useState(false);
 
@@ -42,16 +45,57 @@ export function PreCallCheck({
   const requiresEmail = accessMode === "email";
   const emailValid = !requiresEmail || (EMAIL_RE.test(email.trim()) && consent);
 
+  const stopMicTest = () => {
+    const test = testRef.current;
+    testRef.current = null;
+    if (!test) return;
+    cancelAnimationFrame(test.raf);
+    test.stream.getTracks().forEach((t) => t.stop());
+    void test.context.close().catch(() => {
+      // Already closed.
+    });
+  };
+
+  useEffect(() => stopMicTest, []);
+
   const testMic = async () => {
+    stopMicTest();
     setMicState("checking");
+    setMicLevel(0);
+    setMicHeard(null);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("unsupported");
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const track = stream.getAudioTracks()[0];
       setMicLabel(track?.label || "Microphone ready");
-      stream.getTracks().forEach((t) => t.stop());
-      setMicState("ready");
+
+      const context = new AudioContext();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const buffer = new Float32Array(analyser.fftSize);
+      let peak = 0;
+      const tick = () => {
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i++) sum += buffer[i] * buffer[i];
+        const rms = Math.sqrt(sum / buffer.length);
+        peak = Math.max(peak, rms);
+        setMicLevel(Math.min(1, rms * 5));
+        if (testRef.current) testRef.current.raf = requestAnimationFrame(tick);
+      };
+      testRef.current = { context, stream, raf: requestAnimationFrame(tick) };
+
+      // Measure for ~1.6s so the caller can see their level move.
+      window.setTimeout(() => {
+        stopMicTest();
+        setMicLevel(0);
+        setMicHeard(peak > 0.01);
+        setMicState("ready");
+      }, 1600);
     } catch {
+      stopMicTest();
       setMicState("denied");
     }
   };
@@ -91,10 +135,14 @@ export function PreCallCheck({
             <div className="text-sm font-semibold">Microphone</div>
             <div className="text-xs text-[var(--ink-muted)]">
               {micState === "ready"
-                ? micLabel
+                ? micHeard
+                  ? `${micLabel} · voice detected`
+                  : `${micLabel} · permission OK (no sound detected - check your input while talking)`
                 : micState === "denied"
                   ? "Permission blocked - allow the microphone in your browser settings."
-                  : "We only listen while you are in the demo call."}
+                  : micState === "checking"
+                    ? "Speak now - watch the level move."
+                    : "We only listen while you are in the demo call."}
             </div>
           </div>
           <button
@@ -118,6 +166,14 @@ export function PreCallCheck({
             {micState === "ready" ? "Mic ready" : "Test microphone"}
           </button>
         </div>
+        {micState === "checking" ? (
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--surface-subtle)]" aria-hidden="true">
+            <div
+              className="h-full rounded-full bg-[var(--accent-signal)] transition-[width] duration-100"
+              style={{ width: `${Math.round(micLevel * 100)}%` }}
+            />
+          </div>
+        ) : null}
       </div>
 
       {requiresEmail ? (

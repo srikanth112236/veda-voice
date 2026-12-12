@@ -31,6 +31,8 @@ export interface UseLiveKitDemoResult {
   error: string | null;
   muted: boolean;
   audioBlocked: boolean;
+  micLevel: number;
+  interimText: string;
   transcript: TranscriptTurn[];
   phase: string;
   audioHostRef: RefObject<HTMLDivElement | null>;
@@ -40,20 +42,70 @@ export interface UseLiveKitDemoResult {
   enableAudio: () => Promise<void>;
 }
 
+interface MicLevelHandle {
+  timer: number;
+  context: AudioContext;
+}
+
+function startMicLevel(room: Room, onLevel: (level: number) => void): MicLevelHandle | null {
+  try {
+    const publication = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+    const mediaTrack = (
+      publication?.track as unknown as { mediaStreamTrack?: MediaStreamTrack } | undefined
+    )?.mediaStreamTrack;
+    if (!mediaTrack) return null;
+    const context = new AudioContext();
+    void context.resume().catch(() => {
+      // Level meter is best-effort; a suspended context simply reports silence.
+    });
+    const source = context.createMediaStreamSource(new MediaStream([mediaTrack]));
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const buffer = new Float32Array(analyser.fftSize);
+    const timer = window.setInterval(() => {
+      analyser.getFloatTimeDomainData(buffer);
+      let sum = 0;
+      for (let i = 0; i < buffer.length; i++) sum += buffer[i] * buffer[i];
+      const rms = Math.sqrt(sum / buffer.length);
+      onLevel(Math.min(1, rms * 5));
+    }, 120);
+    return { timer, context };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Joins one demo LiveKit room: publishes the mic, plays the agent's audio and
- * renders the agent's live transcript/phase packets from the data channel.
+ * renders the agent's live transcript/phase/interim packets from the data channel.
  */
 export function useLiveKitDemo(): UseLiveKitDemoResult {
   const [connection, setConnection] = useState<DemoConnectionState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [interimText, setInterimText] = useState("");
   const [transcript, setTranscript] = useState<TranscriptTurn[]>([]);
   const [phase, setPhase] = useState("setup");
   const roomRef = useRef<Room | null>(null);
   const seenTurnsRef = useRef<Set<string>>(new Set());
+  const hasAudioTrackRef = useRef(false);
+  const micLevelRef = useRef<MicLevelHandle | null>(null);
   const audioHostRef = useRef<HTMLDivElement | null>(null);
+
+  const stopMicLevel = useCallback(() => {
+    const handle = micLevelRef.current;
+    micLevelRef.current = null;
+    if (handle) {
+      window.clearInterval(handle.timer);
+      void handle.context.close().catch(() => {
+        // Already closed.
+      });
+    }
+    setMicLevel(0);
+  }, []);
 
   const connect = useCallback(async (session: DemoSession) => {
     await roomRef.current?.disconnect();
@@ -64,6 +116,8 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
     setPhase("setup");
     setMuted(false);
     setAudioBlocked(false);
+    setInterimText("");
+    hasAudioTrackRef.current = false;
     seenTurnsRef.current = new Set();
 
     const room = new Room({
@@ -79,6 +133,7 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
 
     room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
       if (track.kind !== Track.Kind.Audio) return;
+      hasAudioTrackRef.current = true;
       const element = track.attach();
       element.setAttribute("data-demo-audio", "true");
       element.autoplay = true;
@@ -95,6 +150,10 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
         track.detach().forEach((element) => element.remove());
       }
     );
+    room.on(RoomEvent.AudioPlaybackStatusChanged, (enabled: boolean) => {
+      // The SDK knows when playback is blocked even if play() appeared to succeed.
+      if (hasAudioTrackRef.current) setAudioBlocked(!enabled);
+    });
     room.on(RoomEvent.DataReceived, (payload: Uint8Array) => {
       const message = parseDemoDataPacket(payload);
       if (!message) return;
@@ -102,6 +161,11 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
         setPhase(message.phase);
         return;
       }
+      if (message.type === "transcript_interim") {
+        setInterimText(message.is_final ? "" : message.text);
+        return;
+      }
+      if (message.role === "user") setInterimText("");
       const key = turnKey(message);
       if (seenTurnsRef.current.has(key)) return;
       seenTurnsRef.current.add(key);
@@ -131,9 +195,16 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
       return;
     }
 
+    // Unlock audible playback right away (still inside the Join click's activation window
+    // on most browsers). If it fails, the tap-to-enable banner remains available.
+    void room.startAudio().catch(() => {
+      if (hasAudioTrackRef.current) setAudioBlocked(true);
+    });
+
     try {
       await room.localParticipant.setMicrophoneEnabled(true);
       setMuted(false);
+      micLevelRef.current = startMicLevel(room, setMicLevel);
     } catch {
       // Stay in the call so the caller can still hear the agent and retry the mic.
       setMuted(true);
@@ -145,6 +216,7 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
   }, []);
 
   const disconnect = useCallback(async () => {
+    stopMicLevel();
     const room = roomRef.current;
     roomRef.current = null;
     if (room) {
@@ -154,7 +226,7 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
     }
     audioHostRef.current?.replaceChildren();
     setConnection((current) => (current === "idle" ? current : "disconnected"));
-  }, []);
+  }, [stopMicLevel]);
 
   const toggleMute = useCallback(async () => {
     const room = roomRef.current;
@@ -162,12 +234,29 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
     const nextMuted = !muted;
     await room.localParticipant.setMicrophoneEnabled(!nextMuted);
     setMuted(nextMuted);
-  }, [muted]);
+    if (nextMuted) {
+      stopMicLevel();
+    } else if (!micLevelRef.current) {
+      micLevelRef.current = startMicLevel(room, setMicLevel);
+    }
+  }, [muted, stopMicLevel]);
 
   const enableAudio = useCallback(async () => {
+    const room = roomRef.current;
+    if (room) {
+      try {
+        await room.startAudio();
+      } catch {
+        // Fall through to per-element play attempts below.
+      }
+    }
     const elements = audioHostRef.current?.querySelectorAll("audio") ?? [];
     const results = await Promise.allSettled(
-      Array.from(elements).map((element) => element.play())
+      Array.from(elements).map((element) => {
+        element.muted = false;
+        element.volume = 1;
+        return element.play();
+      })
     );
     if (results.every((result) => result.status === "fulfilled")) {
       setAudioBlocked(false);
@@ -176,16 +265,19 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
 
   useEffect(() => {
     return () => {
+      stopMicLevel();
       void roomRef.current?.disconnect();
       roomRef.current = null;
     };
-  }, []);
+  }, [stopMicLevel]);
 
   return {
     connection,
     error,
     muted,
     audioBlocked,
+    micLevel,
+    interimText,
     transcript,
     phase,
     audioHostRef,

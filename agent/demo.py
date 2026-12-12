@@ -164,6 +164,7 @@ def demo_profile_to_tenant_config(
         tone="warm",
         voice_id="Alex",
         recording_disclosure=False,
+        bilingual_spanish_enabled=True,
         patience_cadence="balanced",
         pricing_mode=pricing_literal,
         price_items=(
@@ -208,6 +209,18 @@ def resolve_demo_context(
     )
     remaining = int(fetched.get("remaining_seconds") or configured)
     return profile, settings, max(30, min(remaining, configured))
+
+
+def build_interim_packet(*, role: str, text: str, is_final: bool) -> bytes:
+    """Encode a partial (in-progress) caption for the caller's current utterance."""
+    return json.dumps(
+        {
+            "type": "transcript_interim",
+            "role": role,
+            "text": text,
+            "is_final": is_final,
+        }
+    ).encode("utf-8")
 
 
 def build_transcript_turn_packet(

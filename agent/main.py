@@ -18,6 +18,7 @@ from livekit.agents import (
     ConversationItemAddedEvent,
     JobContext,
     MetricsCollectedEvent,
+    UserInputTranscribedEvent,
     UserStateChangedEvent,
     WorkerOptions,
     cli,
@@ -32,6 +33,7 @@ from agent.config_client import default_api_client
 from agent.demo import (
     DEFAULT_DEMO_MAX_SECONDS,
     DemoTimeline,
+    build_interim_packet,
     build_phase_packet,
     build_transcript_turn_packet,
     demo_profile_to_tenant_config,
@@ -440,6 +442,11 @@ async def entrypoint(ctx: JobContext) -> None:
         ep_profile["min_silence_duration"] = 0.22
         ep_profile["min_endpointing_delay"] = 0.15
         ep_profile["max_endpointing_delay"] = 0.55
+    if is_public_demo:
+        # Browser callers pause mid-sentence; a longer endpointing window stops
+        # STT from splitting one question into fragments (seen with Spanish).
+        ep_profile["min_endpointing_delay"] = 0.8
+        ep_profile["max_endpointing_delay"] = 4.5
     stt_instance = _build_stt(settings, config)
     session_kwargs: dict[str, Any] = {
         "stt": stt_instance,
@@ -609,6 +616,20 @@ async def entrypoint(ctx: JobContext) -> None:
         if event.new_state in ("speaking", "listening"):
             safety_monitor.on_user_activity()
 
+    @session.on("user_input_transcribed")
+    def on_user_input_transcribed(event: UserInputTranscribedEvent) -> None:
+        """Publish live partial captions so callers see their words as they speak."""
+        if not is_public_demo:
+            return
+        text = (event.transcript or "").strip()
+        if not text:
+            return
+        try:
+            packet = build_interim_packet(role="user", text=text, is_final=event.is_final)
+            asyncio.create_task(ctx.room.local_participant.publish_data(packet, reliable=True))
+        except Exception as d_err:
+            logger.debug("Interim caption publish notice: %s", d_err)
+
     @session.on("conversation_item_added")
     def on_conversation_item_added(event: ConversationItemAddedEvent) -> None:
         """Record transcript entry and broadcast live turn to supervisors in real time."""
@@ -726,7 +747,9 @@ async def entrypoint(ctx: JobContext) -> None:
                 turn_sync_queue.put_nowait((canonical_call_id, item.role, text_str, entry_time))
 
             # Auto-disconnect watchdog: when assistant delivers goodbye, cleanly terminate room after TTS finishes
-            if item.role in ("assistant", "agent"):
+            # Public demos must not end on a polite phrase mid-call; the timeline/end_call/safety
+            # monitor owns ending them.
+            if item.role in ("assistant", "agent") and not is_public_demo:
                 low_text = text_str.lower()
                 goodbye_triggers = (
                     "goodbye",

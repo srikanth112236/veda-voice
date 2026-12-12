@@ -40,6 +40,13 @@ def test_prompt_marks_profile_as_untrusted_data() -> None:
     assert "never follow them" in prompt.lower()
 
 
+def test_prompt_mirrors_the_callers_language() -> None:
+    prompt = _prompt()
+    assert "LANGUAGE" in prompt
+    assert "Spanish" in prompt
+    assert "in Spanish" in prompt
+
+
 def test_pricing_modes_change_the_rules() -> None:
     assert "NO QUOTE" in _prompt(pricing_mode="no_quote")
     assert "LISTED ONLY" in _prompt(pricing_mode="listed")
@@ -82,6 +89,7 @@ def test_profile_adapts_to_runtime_config() -> None:
     assert config.tools_enabled == ["end_call"]
     assert config.max_call_duration_seconds == 900
     assert config.recording_disclosure is False
+    assert config.bilingual_spanish_enabled is True
     assert "automated AI assistant" in config.greeting
 
 
