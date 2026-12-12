@@ -52,6 +52,7 @@ from api.app.routers.leads import router as leads_router
 from api.app.routers.locations import router as locations_router
 from api.app.routers.numbers import router as numbers_router
 from api.app.routers.portal import router as portal_router
+from api.app.routers.public_demo import router as public_demo_router
 from api.app.routers.public_reschedule import router as public_reschedule_router
 from api.app.routers.quotes_invoices import router as quotes_invoices_router
 from api.app.routers.staff import router as staff_router
@@ -997,6 +998,7 @@ app.include_router(campaigns_router, prefix="/api/v1")
 app.include_router(campaigns_router)
 app.include_router(quotes_invoices_router, prefix="/api/v1")
 app.include_router(quotes_invoices_router)
+app.include_router(public_demo_router, prefix="/api/v1")
 
 
 @app.get("/", tags=["system"])
