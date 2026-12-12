@@ -29,16 +29,27 @@ from livekit.plugins import silero
 
 from agent.config import get_agent_settings, load_business_config, resolve_tenant
 from agent.config_client import default_api_client
+from agent.demo import (
+    DEFAULT_DEMO_MAX_SECONDS,
+    DemoTimeline,
+    build_phase_packet,
+    build_transcript_turn_packet,
+    demo_profile_to_tenant_config,
+    map_end_reason,
+    transcript_payload,
+)
 from agent.post_call import dispatch_post_call_notification
 from agent.prompts import (
     build_outbound_greeting,
     build_outbound_system_prompt,
+    build_public_demo_prompt,
     build_system_prompt,
 )
 from agent.records import CallRecord, FileCallStore, TranscriptEntry, sync_call_record_to_api
 from agent.safety import SafetyMonitor, SystemClock
 from agent.telemetry import LatencyTracker, parse_sip_attributes, redact_phone
 from agent.tools.booking import create_booking_tools
+from agent.tools.demo_tools import create_demo_tools
 from agent.tools.knowledge import create_knowledge_tools
 from agent.tools.message import MessageCollector, create_take_message_tool
 from agent.tools.opt_out import create_opt_out_tool
@@ -248,7 +259,43 @@ async def entrypoint(ctx: JobContext) -> None:
         job_meta.get("tenant_id") or ""
     )
 
-    if tenant_hint:
+    # Public /demo browser call: platform-level, no tenant, no call record, no handshake.
+    is_public_demo = str(job_meta.get("purpose") or "") == "public_demo"
+    demo_session_id = str(job_meta.get("demo_session_id") or "")
+    demo_config: dict[str, Any] = {}
+    demo_profile: dict[str, Any] = {}
+    demo_settings: dict[str, Any] = {}
+    demo_max_seconds = DEFAULT_DEMO_MAX_SECONDS
+    if is_public_demo:
+        demo_config = await asyncio.to_thread(
+            lambda: default_api_client.fetch_demo_config(demo_session_id) or {}
+        )
+        raw_profile = demo_config.get("profile")
+        raw_settings = demo_config.get("settings")
+        demo_profile = raw_profile if isinstance(raw_profile, dict) else {}
+        demo_settings = raw_settings if isinstance(raw_settings, dict) else {}
+        configured_max = int(demo_config.get("max_seconds") or DEFAULT_DEMO_MAX_SECONDS)
+        remaining = int(demo_config.get("remaining_seconds") or configured_max)
+        demo_max_seconds = max(30, min(remaining, configured_max))
+
+    if is_public_demo:
+        config = demo_profile_to_tenant_config(
+            demo_profile,
+            demo_settings,
+            session_id=demo_session_id or room_name,
+            max_seconds=demo_max_seconds,
+        )
+        if not demo_config:
+            logger.warning(
+                "Demo session '%s' unavailable; playing fallback notice", demo_session_id
+            )
+            demo_max_seconds = 30
+            config.greeting = (
+                "This demo is no longer available. Please start a new demo from the website. "
+                "Goodbye."
+            )
+            config.max_call_duration_seconds = 30
+    elif tenant_hint:
         try:
             config = await asyncio.to_thread(load_business_config, tenant_hint)
         except Exception:
@@ -275,12 +322,17 @@ async def entrypoint(ctx: JobContext) -> None:
     )
 
     # Distributed HTTP call-start handshake (capacity check, quota gate, and call token)
-    start_handshake = await asyncio.to_thread(
-        default_api_client.start_call_session,
-        dialed_number=dialed_number or (config.numbers[0] if config.numbers else ""),
-        caller_number=sip_info.get("caller_number", ""),
-        call_id=room_name or sip_info.get("call_id") or "call",
-        tenant_id=tenant_hint or None,
+    # Public demos are platform-level: no tenant, no capacity/quota handshake.
+    start_handshake: dict[str, Any] = (
+        {}
+        if is_public_demo
+        else await asyncio.to_thread(
+            default_api_client.start_call_session,
+            dialed_number=dialed_number or (config.numbers[0] if config.numbers else ""),
+            caller_number=sip_info.get("caller_number", ""),
+            call_id=room_name or sip_info.get("call_id") or "call",
+            tenant_id=tenant_hint or None,
+        )
     )
     if start_handshake and start_handshake.get("allow") is False:
         rejection_msg = (
@@ -352,7 +404,11 @@ async def entrypoint(ctx: JobContext) -> None:
                 config.industry_pack_prompt = raw_cfg["industry_pack_prompt"]
 
     # Fallback local signed token generation only in test environments
-    if not config.call_token and (os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING")):
+    if (
+        not is_public_demo
+        and not config.call_token
+        and (os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"))
+    ):
         try:
             from api.app.core.security import create_access_token
 
@@ -431,13 +487,17 @@ async def entrypoint(ctx: JobContext) -> None:
 
     max_dur = float(config.max_call_duration_seconds)
     warn_dur = max(30.0, max_dur - 60.0) if max_dur > 60.0 else (max_dur + 1.0)
+    if is_public_demo:
+        # Staged demo cues handle the spoken warnings; the monitor enforces the hard stop.
+        warn_dur = max_dur + 1.0
     safety_monitor = SafetyMonitor(
         clock=clock,
         max_duration_seconds=max_dur,
         warn_duration_seconds=warn_dur,
-        inactivity_offset_seconds=15.0 if is_pitch_call else 0.0,
+        inactivity_offset_seconds=(15.0 if is_pitch_call else (60.0 if is_public_demo else 0.0)),
         say_callback=monitor_say,
         end_call_callback=monitor_end_call,
+        hangup_on_silence=not is_public_demo,
     )
 
     # Background periodic tick task for safety monitor
@@ -609,16 +669,13 @@ async def entrypoint(ctx: JobContext) -> None:
 
             # 1. Publish real-time turn packet over LiveKit room data channel
             try:
-                data_packet = json.dumps(
-                    {
-                        "type": "transcript_turn",
-                        "call_id": room_name,
-                        "role": item.role,
-                        "text": text_str,
-                        "time": entry_time,
-                        "interrupted": was_interrupted,
-                    }
-                ).encode("utf-8")
+                data_packet = build_transcript_turn_packet(
+                    call_id=room_name,
+                    role=item.role,
+                    text=text_str,
+                    time=entry_time,
+                    interrupted=was_interrupted,
+                )
                 asyncio.create_task(
                     ctx.room.local_participant.publish_data(data_packet, reliable=True)
                 )
@@ -626,9 +683,10 @@ async def entrypoint(ctx: JobContext) -> None:
                 logger.debug("LiveKit data channel publish notice: %s", d_err)
 
             # 2. Enqueue turn for ordered non-blocking control-plane sync
+            # (public demos have no tenant call record; the final transcript is posted once)
             canonical_call_id = sip_info.get("call_id") or room_name
             api_base = getattr(default_api_client, "base_url", None)
-            if api_base:
+            if api_base and not is_public_demo:
                 if turn_sync_queue is None:
                     turn_sync_queue = asyncio.Queue()
                     active_queue = turn_sync_queue
@@ -790,6 +848,8 @@ async def entrypoint(ctx: JobContext) -> None:
                     )
 
     overflow_task: asyncio.Task[None] | None = None
+    demo_task: asyncio.Task[None] | None = None
+    demo_timeline = DemoTimeline(max_seconds=demo_max_seconds) if is_public_demo else None
     call_ended = False
 
     @ctx.room.on("participant_disconnected")
@@ -824,6 +884,27 @@ async def entrypoint(ctx: JobContext) -> None:
         if call_record_written:
             return
         call_record_written = True
+
+        if is_public_demo:
+            # Demo calls are platform-level: no local PII record, no tenant sync.
+            # Post the bounded transcript once so the session can be closed and purged.
+            if demo_task is not None and not demo_task.done():
+                demo_task.cancel()
+            end_reason = map_end_reason(
+                close_reason,
+                safety_monitor.end_reason if safety_monitor.ended else None,
+            )
+            duration = int(time.monotonic() - call_start_mono)
+            asyncio.create_task(
+                asyncio.to_thread(
+                    default_api_client.complete_demo_session,
+                    demo_session_id,
+                    transcript_payload(transcript_log),
+                    end_reason,
+                    duration,
+                )
+            )
+            return
 
         ended_at = datetime.now(UTC).isoformat()
         duration_s = round(time.monotonic() - call_start_mono, 2)
@@ -963,7 +1044,13 @@ async def entrypoint(ctx: JobContext) -> None:
         if "booking" not in config.tools_enabled:
             config.tools_enabled = [*config.tools_enabled, "booking"]
 
-    if is_outbound:
+    if is_public_demo:
+        prompt = build_public_demo_prompt(
+            demo_profile,
+            demo_settings,
+            max_seconds=demo_max_seconds,
+        )
+    elif is_outbound:
         prompt = build_outbound_system_prompt(
             config,
             lead_name=outbound_lead_name,
@@ -1023,6 +1110,8 @@ async def entrypoint(ctx: JobContext) -> None:
 
     # Tools enabled per tenant config
     active_tools: list[Any] = [end_call_tool]
+    if is_public_demo:
+        active_tools.extend(create_demo_tools(demo_profile))
     if "take_message" in config.tools_enabled:
         active_tools.append(take_message_tool)
 
@@ -1164,6 +1253,31 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await session.start(**start_kwargs)
 
+    if is_public_demo and demo_timeline is not None:
+
+        async def demo_cue_loop() -> None:
+            """Publish phase banners and speak staged time-box cues exactly once."""
+            cursor = 0
+            started = time.monotonic()
+            while not call_ended:
+                await asyncio.sleep(1.0)
+                elapsed = time.monotonic() - started
+                due, cursor = demo_timeline.due_events(elapsed, cursor)
+                for event in due:
+                    try:
+                        if event.kind == "phase":
+                            packet = build_phase_packet(
+                                phase=event.phase,
+                                remaining_seconds=int(demo_max_seconds - elapsed),
+                            )
+                            await ctx.room.local_participant.publish_data(packet, reliable=True)
+                        elif event.kind == "say" and event.text:
+                            await session.say(event.text, allow_interruptions=True)
+                    except Exception as cue_err:
+                        logger.debug("Demo cue notice: %s", cue_err)
+
+        demo_task = asyncio.create_task(demo_cue_loop())
+
     if is_overflow_intake and config.call_token:
 
         async def _overflow_promote_loop() -> None:
@@ -1213,6 +1327,13 @@ async def entrypoint(ctx: JobContext) -> None:
                     pass
 
         overflow_task = asyncio.create_task(_overflow_promote_loop())
+
+    if is_public_demo:
+        # Do not talk to an empty room: give the browser caller a few seconds to join.
+        try:
+            await asyncio.wait_for(ctx.wait_for_participant(), timeout=10.0)
+        except TimeoutError:
+            logger.info("Demo caller did not join within 10s; greeting anyway")
 
     greeting_text = (
         build_outbound_greeting(

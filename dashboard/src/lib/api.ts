@@ -2,6 +2,14 @@
  * Typed API client for VedaVoice FastAPI backend.
  */
 
+import type {
+  DemoAnalysis,
+  DemoPublicConfig,
+  DemoSession,
+  DemoSessionStatus,
+  DemoSettings,
+} from "./demo-types";
+
 const API_BASE = ""; // Relative path to use Next.js rewrites to http://localhost:8000
 
 export interface UserProfile {
@@ -2641,6 +2649,38 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // Public Demo (/demo)
+  getPublicDemoConfig: () => request<DemoPublicConfig>("/api/v1/public/demo/config"),
+
+  analyzeDemoWebsite: (url: string) =>
+    request<DemoAnalysis>("/api/v1/public/demo/analyze", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+
+  createDemoSession: (payload: {
+    url: string;
+    settings: DemoSettings;
+    email?: string;
+    consent?: boolean;
+    turnstile_token?: string;
+  }) =>
+    request<DemoSession>("/api/v1/public/demo/sessions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getDemoSessionStatus: (publicToken: string) =>
+    request<DemoSessionStatus>(
+      `/api/v1/public/demo/sessions/${encodeURIComponent(publicToken)}`
+    ),
+
+  endDemoSession: (publicToken: string) =>
+    request<DemoSessionStatus>(
+      `/api/v1/public/demo/sessions/${encodeURIComponent(publicToken)}/end`,
+      { method: "POST" }
+    ),
 };
 
 export interface KnowledgeDocument {

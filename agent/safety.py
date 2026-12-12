@@ -69,6 +69,7 @@ class SafetyMonitor:
         inactivity_offset_seconds: float = 0.0,
         say_callback: Callable[[str], Awaitable[None]] | None = None,
         end_call_callback: Callable[[str], Awaitable[None]] | None = None,
+        hangup_on_silence: bool = True,
     ) -> None:
         self.clock = clock
         self.max_duration_seconds = max_duration_seconds
@@ -76,6 +77,7 @@ class SafetyMonitor:
         self.inactivity_offset_seconds = inactivity_offset_seconds
         self.say_callback = say_callback
         self.end_call_callback = end_call_callback
+        self.hangup_on_silence = hangup_on_silence
 
         self.call_start_time = clock.now()
         self.last_activity_time = clock.now()
@@ -134,6 +136,9 @@ class SafetyMonitor:
             idle_seconds = current - self.last_activity_time
             shift = self.inactivity_offset_seconds
             if idle_seconds >= 30.0 + shift:
+                if not self.hangup_on_silence:
+                    # Demo mode: keep the line open for the full time box, only prompt.
+                    return None
                 self.ended = True
                 self.end_reason = "silence_timeout"
                 if self.say_callback:

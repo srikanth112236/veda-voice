@@ -8,6 +8,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/how-it-works",
     "/features",
     "/industries",
+    "/demo",
     "/legal",
     "/legal/privacy",
     "/legal/telephony-compliance",

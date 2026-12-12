@@ -305,6 +305,58 @@ class InternalApiClient:
 
         return None
 
+    def fetch_demo_config(self, demo_session_id: str) -> dict[str, Any] | None:
+        """Fetch the public demo business profile and settings from the control plane."""
+        clean_id = (demo_session_id or "").strip()
+        if not clean_id:
+            return None
+        endpoint = (
+            f"{self.base_url}/api/v1/internal/demo/sessions/"
+            f"{urllib.parse.quote(clean_id)}/config"
+        )
+        req = urllib.request.Request(endpoint, headers=self._get_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                if resp.status == 200:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(raw, dict):
+                        return raw
+        except Exception as e:
+            logger.warning("Demo config fetch failed for '%s': %s", clean_id, e)
+        return None
+
+    def complete_demo_session(
+        self,
+        demo_session_id: str,
+        transcript: list[dict[str, Any]],
+        end_reason: str = "agent_completed",
+        duration_seconds: int | None = None,
+    ) -> bool:
+        """Post the final demo transcript so the session can be ended and retained briefly."""
+        clean_id = (demo_session_id or "").strip()
+        if not clean_id:
+            return False
+        endpoint = (
+            f"{self.base_url}/api/v1/internal/demo/sessions/"
+            f"{urllib.parse.quote(clean_id)}/complete"
+        )
+        payload: dict[str, Any] = {
+            "transcript": transcript[:500],
+            "end_reason": (end_reason or "agent_completed")[:32],
+        }
+        if duration_seconds is not None:
+            payload["duration_seconds"] = max(0, int(duration_seconds))
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint, data=body, headers=self._get_headers(), method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return bool(resp.status == 200)
+        except Exception as e:
+            logger.warning("Demo completion post failed for '%s': %s", clean_id, e)
+            return False
+
     def start_call_session(
         self,
         dialed_number: str,
