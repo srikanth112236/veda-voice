@@ -105,8 +105,8 @@ def build_demo_greeting(profile: dict[str, Any]) -> str:
     """Short, honest opening line for the demo receptionist."""
     business = _clean(profile.get("business_name"), 80) or "the business"
     return (
-        f"Hi, thanks for calling {business}. I'm Veda, an automated AI assistant. "
-        "Ask me anything a customer would ask — how can I help?"
+        f"Hi, thanks for calling {business}! I'm Veda, an automated AI assistant. "
+        "How can I help today?"
     )
 
 

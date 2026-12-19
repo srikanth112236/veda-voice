@@ -451,10 +451,10 @@ async def entrypoint(ctx: JobContext) -> None:
         ep_profile["min_endpointing_delay"] = 0.15
         ep_profile["max_endpointing_delay"] = 0.55
     if is_public_demo:
-        # Browser callers pause mid-sentence; a longer endpointing window stops
-        # STT from splitting one question into fragments (seen with Spanish).
-        ep_profile["min_endpointing_delay"] = 0.8
-        ep_profile["max_endpointing_delay"] = 4.5
+        # Tight, responsive endpointing for browser demos while still avoiding abrupt cutoffs.
+        ep_profile["min_silence_duration"] = 0.30
+        ep_profile["min_endpointing_delay"] = 0.35
+        ep_profile["max_endpointing_delay"] = 1.8
     stt_instance = _build_stt(settings, config)
     session_kwargs: dict[str, Any] = {
         "stt": stt_instance,
@@ -473,6 +473,8 @@ async def entrypoint(ctx: JobContext) -> None:
         "resume_false_interruption": True,
         "user_away_timeout": 15.0,
     }
+    if is_public_demo:
+        session_kwargs["preemptive_generation"] = True
     if turn_detector is not None:
         session_kwargs["turn_detection"] = turn_detector
 
@@ -1365,9 +1367,9 @@ async def entrypoint(ctx: JobContext) -> None:
     if is_public_demo and not ctx.room.remote_participants:
         # Give the browser caller a short window to finish joining without stalling the greeting.
         try:
-            await asyncio.wait_for(ctx.wait_for_participant(), timeout=3.0)
+            await asyncio.wait_for(ctx.wait_for_participant(), timeout=1.5)
         except TimeoutError:
-            logger.info("Demo caller did not join within 3s; greeting anyway")
+            logger.info("Demo caller did not join within 1.5s; greeting anyway")
 
     greeting_text = (
         build_outbound_greeting(
@@ -1426,6 +1428,7 @@ def run_app() -> None:
         WorkerOptions(
             entrypoint_fnc=entrypoint,
             agent_name=AGENT_NAME,
+            num_idle_processes=2,
         )
     )
 
