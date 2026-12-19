@@ -315,3 +315,19 @@ async def test_analyze_website_skips_failed_subpages(monkeypatch: pytest.MonkeyP
     assert result.source_pages[0] == url
     assert any(page.endswith("/contact") for page in result.source_pages)
     assert not any(page.endswith("/about") for page in result.source_pages)
+
+
+def test_infer_services_strips_nav_boilerplate_and_trims_on_word_boundary() -> None:
+    text = (
+        "Skip to content Services Solutions Industries View all 16 services. "
+        "Services Solutions Industries Work Steyzi Insights About. "
+        "We provide custom software services, AI voice systems, and automation workflows for growing businesses."
+    )
+    services = wa._infer_services(text)
+    assert len(services) == 1
+    name = services[0]["name"]
+    assert not name.lower().startswith("skip to content")
+    assert not name.lower().startswith("services solutions")
+    assert "view all" not in name.lower()
+    # Must not cut a word in half at 60 chars.
+    assert name == "We provide custom software services, AI voice systems, and"

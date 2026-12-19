@@ -270,14 +270,22 @@ async def entrypoint(ctx: JobContext) -> None:
     demo_settings: dict[str, Any] = {}
     demo_max_seconds = DEFAULT_DEMO_MAX_SECONDS
     if is_public_demo:
-        fetched_config = await asyncio.to_thread(
-            lambda: default_api_client.fetch_demo_config(demo_session_id)
+        has_dispatch_profile = isinstance(job_meta.get("profile"), dict) and bool(
+            job_meta.get("profile")
         )
+        # Skip the blocking config fetch when dispatch metadata already carries the profile
+        # so the first greeting reaches the caller faster.
+        if has_dispatch_profile:
+            fetched_config = None
+        else:
+            fetched_config = await asyncio.to_thread(
+                lambda: default_api_client.fetch_demo_config(demo_session_id)
+            )
         demo_config = fetched_config or {}
         demo_profile, demo_settings, demo_max_seconds = resolve_demo_context(
             job_meta, fetched_config
         )
-        if fetched_config is None and demo_profile:
+        if fetched_config is None and demo_profile and not has_dispatch_profile:
             logger.warning(
                 "Demo config fetch failed for '%s'; using dispatch metadata fallback",
                 demo_session_id,
@@ -1354,12 +1362,12 @@ async def entrypoint(ctx: JobContext) -> None:
 
         overflow_task = asyncio.create_task(_overflow_promote_loop())
 
-    if is_public_demo:
-        # Do not talk to an empty room: give the browser caller a few seconds to join.
+    if is_public_demo and not ctx.room.remote_participants:
+        # Give the browser caller a short window to finish joining without stalling the greeting.
         try:
-            await asyncio.wait_for(ctx.wait_for_participant(), timeout=10.0)
+            await asyncio.wait_for(ctx.wait_for_participant(), timeout=3.0)
         except TimeoutError:
-            logger.info("Demo caller did not join within 10s; greeting anyway")
+            logger.info("Demo caller did not join within 3s; greeting anyway")
 
     greeting_text = (
         build_outbound_greeting(
@@ -1393,6 +1401,22 @@ async def entrypoint(ctx: JobContext) -> None:
             await session.say(greeting_text, allow_interruptions=False)
     else:
         logger.info("Speaking greeting for tenant '%s': '%s'", config.tenant_id, greeting_text)
+        if is_public_demo:
+            # Show the greeting on screen the moment audio starts rather than waiting
+            # for TTS playback to finish before conversation_item_added fires.
+            try:
+                greeting_packet = build_transcript_turn_packet(
+                    call_id=room_name,
+                    role="assistant",
+                    text=greeting_text,
+                    time=datetime.now(UTC).isoformat(),
+                    interrupted=False,
+                )
+                asyncio.create_task(
+                    ctx.room.local_participant.publish_data(greeting_packet, reliable=True)
+                )
+            except Exception as d_err:
+                logger.debug("Demo greeting caption publish notice: %s", d_err)
         await session.say(greeting_text, allow_interruptions=True)
 
 

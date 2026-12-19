@@ -468,23 +468,63 @@ def _infer_business_name(title: str, og_site_name: str, host: str) -> str:
     return host[:120]
 
 
+_BOILERPLATE_PREFIX_RE = re.compile(
+    r"^(?:skip to (?:main )?content|menu|navigation|toggle navigation|home\s*>\s*)\b[:\-\s]*",
+    re.IGNORECASE,
+)
+_NAV_NOISE_RE = re.compile(
+    r"\b(?:skip to content|cookie policy|privacy policy|all rights reserved|view all \d+ services|book discovery call|all services\s*→)\b",
+    re.IGNORECASE,
+)
+
+
+def _trim_words(text: str, limit: int = 60) -> str:
+    """Truncate text at a word boundary without cutting words in half."""
+    clean = text.strip().rstrip(".,;:")
+    if len(clean) <= limit:
+        return clean
+    clipped = clean[:limit].rsplit(" ", 1)[0].rstrip(".,;:-")
+    return clipped if len(clipped) >= 15 else clean[:limit].rstrip(".,;:")
+
+
+def _is_nav_dump(sentence: str) -> bool:
+    """Return True for header/menu link lists like 'Services Solutions Industries Work About'."""
+    words = sentence.split()
+    if len(words) < 4:
+        return False
+    lead = words[:7]
+    lead_caps = sum(1 for word in lead if word[:1].isupper())
+    if len(lead) >= 5 and lead_caps / len(lead) >= 0.8 and "," not in " ".join(lead):
+        return True
+    cap_words = sum(1 for word in words if word[:1].isupper())
+    return cap_words / len(words) >= 0.75 and "," not in sentence and ":" not in sentence
+
+
 def _infer_services(text: str) -> list[dict[str, str]]:
     services: list[dict[str, str]] = []
     seen: set[str] = set()
     for sentence in re.split(r"(?<=[.!?])\s+", text):
-        clean = sentence.strip()
+        raw = sentence.strip()
+        if _NAV_NOISE_RE.search(raw):
+            continue
+        clean = _BOILERPLATE_PREFIX_RE.sub("", raw).strip()
         if not (20 <= len(clean) <= 180):
+            continue
+        if _is_nav_dump(clean):
             continue
         if not any(hint in clean.lower() for hint in _SERVICE_HINTS):
             continue
-        key = clean[:60].lower()
-        if key in seen:
+        name = _trim_words(clean, 60)
+        if _is_nav_dump(name):
+            continue
+        key = name.lower()
+        if not key or key in seen:
             continue
         seen.add(key)
         services.append(
             {
-                "name": clean[:60].rstrip(".,;:"),
-                "description": clean[:180],
+                "name": name,
+                "description": _trim_words(clean, 180),
                 "price_hint": "",
             }
         )

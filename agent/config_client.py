@@ -161,8 +161,15 @@ class InternalApiClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
-        if self.internal_secret:
-            headers["X-Internal-Secret"] = self.internal_secret
+        if not hasattr(self, "internal_secret") or not self.internal_secret:
+            secret = ""
+        else:
+            secret = self.internal_secret
+        live_env_secret = os.getenv("INTERNAL_SIGNING_KEY", "").strip()
+        if live_env_secret:
+            secret = live_env_secret
+        if secret:
+            headers["X-Internal-Secret"] = secret
         if call_token:
             headers["X-Call-Token"] = call_token
             headers["Authorization"] = f"Bearer {call_token}"

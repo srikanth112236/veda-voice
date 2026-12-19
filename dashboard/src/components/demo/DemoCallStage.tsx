@@ -16,6 +16,7 @@ interface DemoCallStageProps {
   audioBlocked: boolean;
   micLevel: number;
   interimText: string;
+  agentInterimText: string;
   transcript: TranscriptTurn[];
   phase: string;
   remainingSeconds: number;
@@ -36,6 +37,7 @@ export function DemoCallStage({
   audioBlocked,
   micLevel,
   interimText,
+  agentInterimText,
   transcript,
   phase,
   remainingSeconds,
@@ -120,7 +122,11 @@ export function DemoCallStage({
           <Radio className="h-3 w-3" aria-hidden="true" />
           Live transcript
         </div>
-        <LiveTranscript turns={transcript} interimText={interimText} />
+        <LiveTranscript
+          turns={transcript}
+          interimText={interimText}
+          agentInterimText={agentInterimText}
+        />
       </div>
 
       <div className="sticky bottom-2 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--surface-panel)] pt-3">

@@ -6,8 +6,10 @@ import {
   Room,
   RoomEvent,
   Track,
+  type Participant,
   type RemoteTrack,
   type RemoteTrackPublication,
+  type TranscriptionSegment,
 } from "livekit-client";
 import type { DemoSession } from "@/lib/demo-types";
 import { parseDemoDataPacket, turnKey } from "@/lib/demo-utils";
@@ -33,6 +35,7 @@ export interface UseLiveKitDemoResult {
   audioBlocked: boolean;
   micLevel: number;
   interimText: string;
+  agentInterimText: string;
   transcript: TranscriptTurn[];
   phase: string;
   audioHostRef: RefObject<HTMLDivElement | null>;
@@ -87,10 +90,12 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [interimText, setInterimText] = useState("");
+  const [agentInterimText, setAgentInterimText] = useState("");
   const [transcript, setTranscript] = useState<TranscriptTurn[]>([]);
   const [phase, setPhase] = useState("setup");
   const roomRef = useRef<Room | null>(null);
   const seenTurnsRef = useRef<Set<string>>(new Set());
+  const agentSegmentsRef = useRef<Map<string, string>>(new Map());
   const hasAudioTrackRef = useRef(false);
   const micLevelRef = useRef<MicLevelHandle | null>(null);
   const audioHostRef = useRef<HTMLDivElement | null>(null);
@@ -117,6 +122,8 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
     setMuted(false);
     setAudioBlocked(false);
     setInterimText("");
+    setAgentInterimText("");
+    agentSegmentsRef.current = new Map();
     hasAudioTrackRef.current = false;
     seenTurnsRef.current = new Set();
 
@@ -165,15 +172,47 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
         setInterimText(message.is_final ? "" : message.text);
         return;
       }
-      if (message.role === "user") setInterimText("");
+      if (message.role === "user") {
+        setInterimText("");
+      } else {
+        agentSegmentsRef.current.clear();
+        setAgentInterimText("");
+      }
       const key = turnKey(message);
       if (seenTurnsRef.current.has(key)) return;
       seenTurnsRef.current.add(key);
-      setTranscript((turns) => [
-        ...turns,
-        { id: key, role: message.role, text: message.text, time: message.time },
-      ]);
+      setTranscript((turns) => {
+        const last = turns[turns.length - 1];
+        if (last && last.role === message.role && last.text === message.text) {
+          return turns;
+        }
+        return [
+          ...turns,
+          { id: key, role: message.role, text: message.text, time: message.time },
+        ];
+      });
     });
+    room.on(
+      RoomEvent.TranscriptionReceived,
+      (segments: TranscriptionSegment[], participant?: Participant) => {
+        // User interim captions come exclusively from data-channel `transcript_interim`
+        // so the two streams never fight or juggle on screen.
+        if (participant?.isLocal) return;
+        let updated = false;
+        for (const segment of segments) {
+          const id = segment.id || "agent";
+          const value = segment.text.trim();
+          if (!value) continue;
+          agentSegmentsRef.current.set(id, value);
+          updated = true;
+        }
+        if (!updated) return;
+        const combined = Array.from(agentSegmentsRef.current.values()).join(" ").trim();
+        if (combined) {
+          setAgentInterimText(combined);
+        }
+      }
+    );
     room.on(RoomEvent.Disconnected, () => {
       setConnection((current) => (current === "error" ? current : "disconnected"));
     });
@@ -278,6 +317,7 @@ export function useLiveKitDemo(): UseLiveKitDemoResult {
     audioBlocked,
     micLevel,
     interimText,
+    agentInterimText,
     transcript,
     phase,
     audioHostRef,

@@ -6,17 +6,29 @@ import type { TranscriptTurn } from "@/hooks/useLiveKitDemo";
 interface LiveTranscriptProps {
   turns: TranscriptTurn[];
   interimText?: string;
+  agentInterimText?: string;
 }
 
-/** Live two-speaker transcript fed by the agent's data-channel packets. */
-export function LiveTranscript({ turns, interimText = "" }: LiveTranscriptProps) {
+function formatTurnTime(isoTime: string): string {
+  if (!isoTime) return "";
+  const parsed = new Date(isoTime);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+/** Live two-speaker transcript fed by the agent's data-channel packets and synced LiveKit captions. */
+export function LiveTranscript({
+  turns,
+  interimText = "",
+  agentInterimText = "",
+}: LiveTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     // Scroll only the transcript box - never the whole page.
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [turns.length, interimText]);
+  }, [turns.length, interimText, agentInterimText]);
 
   return (
     <div
@@ -26,7 +38,7 @@ export function LiveTranscript({ turns, interimText = "" }: LiveTranscriptProps)
       aria-label="Live transcript"
       className="flex h-56 flex-col overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3 sm:h-64"
     >
-      {turns.length === 0 && !interimText ? (
+      {turns.length === 0 && !interimText && !agentInterimText ? (
         <div className="m-auto max-w-[36ch] text-center text-xs text-[var(--ink-muted)]">
           Say hello - your words and Veda&apos;s replies appear here live.
         </div>
@@ -34,6 +46,7 @@ export function LiveTranscript({ turns, interimText = "" }: LiveTranscriptProps)
         <>
           {turns.map((turn) => {
             const isCaller = turn.role === "user";
+            const timestamp = formatTurnTime(turn.time);
             return (
               <div
                 key={turn.id}
@@ -47,17 +60,28 @@ export function LiveTranscript({ turns, interimText = "" }: LiveTranscriptProps)
                   }`}
                 >
                   <div
-                    className={`font-mono text-[9px] uppercase tracking-wider ${
+                    className={`flex items-center justify-between gap-3 font-mono text-[9px] uppercase tracking-wider ${
                       isCaller ? "text-[var(--surface-subtle)]" : "text-[var(--ink-muted)]"
                     }`}
                   >
-                    {isCaller ? "You" : "Veda"}
+                    <span>{isCaller ? "You" : "Veda"}</span>
+                    {timestamp ? <span>{timestamp}</span> : null}
                   </div>
                   <p className="mt-0.5 whitespace-pre-wrap">{turn.text}</p>
                 </div>
               </div>
             );
           })}
+          {agentInterimText ? (
+            <div className="mb-2 flex justify-start" aria-hidden="true">
+              <div className="max-w-[85%] rounded-2xl border border-dashed border-[var(--accent-signal)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--ink-primary)]">
+                <div className="font-mono text-[9px] uppercase tracking-wider text-[var(--accent-signal)]">
+                  Veda · speaking…
+                </div>
+                <p className="mt-0.5 whitespace-pre-wrap">{agentInterimText}</p>
+              </div>
+            </div>
+          ) : null}
           {interimText ? (
             <div className="mb-2 flex justify-end" aria-hidden="true">
               <div className="max-w-[85%] rounded-2xl border border-dashed border-[var(--ink-muted)] px-3 py-2 text-sm text-[var(--ink-secondary)]">

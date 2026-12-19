@@ -32,6 +32,9 @@ def test_prompt_includes_business_and_ai_disclosure() -> None:
     assert "Acme Plumbing" in prompt
     assert "automated AI voice assistant" in prompt
     assert "never claim to be human" in prompt.lower()
+    assert "1-2 short sentences" in prompt
+    assert "ALWAYS POLITE & CALM" in prompt
+    assert "PERSONAL & FOUNDER INFO" in prompt
 
 
 def test_prompt_marks_profile_as_untrusted_data() -> None:

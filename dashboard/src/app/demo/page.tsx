@@ -28,7 +28,7 @@ const STEP_INDEX: Record<Step, number> = {
   input: 0,
   analyzing: 0,
   review: 1,
-  precheck: 1,
+  precheck: 2,
   call: 2,
   ended: 2,
 };
@@ -127,6 +127,7 @@ export default function DemoPage() {
 
   const handleAnalyze = async (rawUrl: string) => {
     setError(null);
+    setUrl(rawUrl);
     setStep("analyzing");
     try {
       const result = await api.analyzeDemoWebsite(rawUrl);
@@ -281,6 +282,7 @@ export default function DemoPage() {
               audioBlocked={livekit.audioBlocked}
               micLevel={livekit.micLevel}
               interimText={livekit.interimText}
+              agentInterimText={livekit.agentInterimText}
               transcript={livekit.transcript}
               phase={livekit.phase}
               remainingSeconds={demoSession.remainingSeconds}
